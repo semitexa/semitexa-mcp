@@ -30,6 +30,28 @@ The second form is for Cursor (`.cursor/mcp.json`) and Claude Desktop (`claude_d
 
 Protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05` are answered; a client asking for another gets the newest.
 
+### Over HTTP, on this machine
+
+For a client that connects only over HTTP, `bin/mcp-http.php` serves the same server over Streamable HTTP. Start it on the host, from the project root, and leave it running in that terminal:
+
+```bash
+php vendor/semitexa/mcp/bin/mcp-http.php 127.0.0.1:8765 var/mcp-http.token bin/semitexa mcp
+```
+
+Then, in a second terminal, register it with the client:
+
+```bash
+claude mcp add --transport http semitexa http://127.0.0.1:8765/mcp \
+  --header "Authorization: Bearer $(cat var/mcp-http.token)"
+```
+
+It listens on a loopback address only. The first start writes a random token to the token file (mode 0600). A request is refused before it reaches the server when:
+- its bearer token is missing or wrong;
+- it carries an `Origin` header, as a request from a web page does;
+- its `Host` is not that loopback address, as with a DNS name rebound to 127.0.0.1.
+
+It answers `POST /mcp`, one JSON-RPC message per request. `GET` is 405: there is no server-to-client stream, so a server's own notifications are dropped. A call the server has not answered within `SEMITEXA_MCP_HTTP_TIMEOUT` seconds (960 by default) gets an error answer.
+
 ## Role in Semitexa
 
 Depends on `semitexa/core`. The tools, resources and prompts come from providers in the installed packages, so a package adds its own without this one knowing it.
