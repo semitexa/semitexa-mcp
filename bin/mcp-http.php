@@ -85,7 +85,7 @@ final class SemitexaMcpHttpBridge
     /** @var array{proc: resource, in: resource, out: resource}|null */
     private ?array $child = null;
 
-    /** @var array<int, array{sock: resource, buf: string, since: float}> connections still sending their request */
+    /** @var array<int, array{sock: resource, buf: string, since: float, passed: bool}> connections still sending their request; passed once its headers passed the gate */
     private array $reading = [];
 
     /** @var array<string, array{sock: resource, id: mixed, since: float, method: string, tool: ?string}> bridge id => the call waiting for it */
@@ -188,7 +188,7 @@ final class SemitexaMcpHttpBridge
             return;
         }
         stream_set_blocking($sock, false);
-        $this->reading[(int) $sock] = ['sock' => $sock, 'buf' => '', 'since' => microtime(true)];
+        $this->reading[(int) $sock] = ['sock' => $sock, 'buf' => '', 'since' => microtime(true), 'passed' => false];
     }
 
     private function fromClient(int $key): void
@@ -248,10 +248,12 @@ final class SemitexaMcpHttpBridge
 
         $refusal = $this->gate($method, $target, $headers);
         if ($refusal !== null) {
-            $this->refuse($key, $refusal[0], $refusal[1], $refusal[0] === 401 ? ['WWW-Authenticate: Bearer'] : []);
+            // In remote mode a gate's 404 is the token's; what it refuses after that is said as it is.
+            $this->refuse($key, $refusal[0], $refusal[1], $refusal[0] === 401 ? ['WWW-Authenticate: Bearer'] : [], afterToken: $refusal[0] !== 404);
 
             return;
         }
+        $this->reading[$key]['passed'] = true;
 
         $length = (int) $headers['content-length'];
         $body = substr($connection['buf'], $end + 4);
@@ -345,6 +347,14 @@ final class SemitexaMcpHttpBridge
             // the queue until the bridge runs out of memory (review of #8).
             $id = isset($message->method) && property_exists($message, 'id') && (is_string($message->id) || is_int($message->id)) ? $message->id : null;
             $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => -32603, 'message' => 'The Semitexa MCP server is not taking requests. Try again later.']]));
+
+            return;
+        }
+        if (!isset($message->method) && ($this->remoteHosts !== null || (is_string($message->id ?? null) && str_starts_with($message->id, 'semitexa-http-')))) {
+            // An answer to a server request: the bridge passes no server
+            // request on, so there is none to answer, and one under a bridge
+            // id would be delivered to another client's waiting call.
+            $this->respond($sock, 202, '');
 
             return;
         }
@@ -513,9 +523,18 @@ final class SemitexaMcpHttpBridge
         }
     }
 
-    /** @param list<string> $extraHeaders */
-    private function refuse(int $key, int $status, string $reason, array $extraHeaders = []): void
+    /**
+     * In remote mode a request that has not shown the token is refused with
+     * the same 404 as a wrong path, whatever is wrong with it: a malformed or
+     * slow request must not tell a scanner what answers here.
+     *
+     * @param list<string> $extraHeaders
+     */
+    private function refuse(int $key, int $status, string $reason, array $extraHeaders = [], bool $afterToken = false): void
     {
+        if ($this->remoteHosts !== null && !$afterToken && !$this->reading[$key]['passed']) {
+            [$status, $reason, $extraHeaders] = [404, 'Not found.', []];
+        }
         $sock = $this->reading[$key]['sock'];
         unset($this->reading[$key]);
         $this->respond($sock, $status, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32000, 'message' => $reason]]), $extraHeaders);
@@ -755,6 +774,10 @@ if ($remote) {
     $remoteHosts = SemitexaMcpHttpBridge::remoteHosts((string) getenv('SEMITEXA_MCP_HTTP_HOSTS'));
     if ($remoteHosts === null) {
         exit(2);
+    }
+    if (SemitexaMcpHttpBridge::loopback($args[0]) === null) {
+        fwrite(STDERR, "semitexa mcp http: {$args[0]} is not loopback: let only the TLS proxy reach this port (a firewall), "
+            . "or anyone can hold its " . SemitexaMcpHttpBridge::MAX_CONNECTIONS . " connections without the token\n");
     }
 } else {
     $listen = SemitexaMcpHttpBridge::loopback($args[0]);

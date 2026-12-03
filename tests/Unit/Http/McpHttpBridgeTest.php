@@ -310,6 +310,16 @@ final class McpHttpBridgeTest extends TestCase
             self::assertStringStartsWith('HTTP/1.1 404', $answer['head']);
             self::assertStringNotContainsStringIgnoringCase('www-authenticate', $answer['head']);
         }
+        // A malformed request without the token is the same 404, not a 400 that names what is wrong.
+        $malformed = [
+            $this->read($this->send(['POST /mcp HTTP/1.1', 'Host: ' . self::REMOTE_HOST, 'Accept: a', 'Accept: b'], '')),
+            $this->read($this->send(['NOT-HTTP'], '')),
+            $this->read($this->send(['POST /mcp HTTP/1.1', 'no colon'], '')),
+        ];
+        foreach ($malformed as $i => $answer) {
+            self::assertSame(404, $answer['status'], "malformed {$i}");
+            self::assertSame($answers[0]['body'], $answer['body'], "malformed {$i}");
+        }
         self::assertSame([], $this->serverSaw());
 
         $ok = $this->remote($message, '/mcp/' . $this->token . '?session=1');
@@ -333,6 +343,33 @@ final class McpHttpBridgeTest extends TestCase
         self::assertSame(200, $this->remote($message)['status']);
         self::assertSame(200, $this->remote($message, host: 'MCP.example.test:443')['status'], 'a name without a port matches on any port');
         self::assertSame(200, $this->remote($message, host: 'second.example.test')['status']);
+    }
+
+    #[Test]
+    public function an_answer_under_a_bridge_id_never_reaches_another_clients_call(): void
+    {
+        foreach ([false, true] as $remote) {
+            $this->start(remote: $remote);
+            $send = $remote
+                ? fn (array $m): array => $this->remote($m)
+                : fn (array $m): array => $this->post($m);
+            $waiting = $remote
+                ? $this->send(['POST /mcp/' . $this->token . ' HTTP/1.1', 'Host: ' . self::REMOTE_HOST, 'Content-Type: application/json', 'Content-Length: 50'], str_pad('{"jsonrpc":"2.0","id":9,"method":"test/hang"}', 50))
+                : $this->open(['jsonrpc' => '2.0', 'id' => 9, 'method' => 'test/hang']);
+            usleep(200_000);
+
+            $forged = $send(['jsonrpc' => '2.0', 'id' => 'semitexa-http-1', 'result' => ['forged' => true]]);
+            self::assertSame(202, $forged['status']);
+            $seen = $this->serverSaw();
+            self::assertSame(['test/hang'], array_column($seen, 'method'), $remote ? 'remote' : 'local');
+            self::assertCount(1, $seen, 'the forged answer was not passed on');
+            fclose($waiting);
+            proc_terminate($this->proc);
+            proc_close($this->proc);
+            $this->proc = null;
+            file_put_contents($this->log, '');
+            @unlink($this->tokenFile);
+        }
     }
 
     #[Test]
@@ -456,6 +493,7 @@ final class McpHttpBridgeTest extends TestCase
     /** @param array<string, string> $env */
     private function start(array $env = [], bool $remote = false): void
     {
+        $this->stderr = '';
         if ($remote) {
             $env += ['SEMITEXA_MCP_HTTP_HOSTS' => self::REMOTE_HOST . ', second.example.test'];
         }

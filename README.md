@@ -64,14 +64,16 @@ SEMITEXA_MCP_HTTP_HOSTS=mcp.example.com \
 The client's URL is `https://mcp.example.com/mcp/<token>`, with the token from the token file. The token is the secret: whoever has the URL drives the project.
 
 - The address is an IP the proxy reaches: loopback when the proxy runs on the host, the host's address on the proxy's network when it runs in a container.
-- A request reaches the server only at `/mcp/<token>`, compared in constant time. Any other path, a wrong token included, is the same 404. No `Authorization` header is read.
+- A request reaches the server only at `/mcp/<token>`, compared in constant time. No `Authorization` header is read.
+- Until the token has been shown, every refusal is the same 404. That covers any other path, a wrong token, and a malformed or slow request.
+- An address that is not loopback prints a warning. Let only the proxy reach that port.
 - The `Host` must be one of `SEMITEXA_MCP_HTTP_HOSTS` (comma- or space-separated). A name without a port matches it on any port. A request with an `Origin` is refused.
 - The body cap is 1 MiB. At most 64 connections are held at once (in both modes); past that, 503. A call gets `SEMITEXA_MCP_HTTP_TIMEOUT` seconds, as on this machine.
 - `semitexa_invoke` is not offered: it runs a handler as a request would.
 - Errors carry no internals:
   - a protocol error keeps its code. Its message becomes a fixed text, except "method not found" and "invalid params", which name only what the client sent. Its `data` is dropped;
   - a tool that threw says only `<tool> failed.`;
-  - a failed command keeps its output and loses its stderr;
+  - a failed command keeps its output and loses its stderr. The output is what the agent acts on, so a failing check can still show its own error text and test traces, with container paths, to the token holder;
   - the project's path on this host reads `.`.
 - Keep the path out of the proxy's access log, or treat that log as holding the token.
 
