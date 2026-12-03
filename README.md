@@ -52,6 +52,29 @@ It listens on a loopback address only. The first start writes a random token to 
 
 It answers `POST /mcp`, one JSON-RPC message per request. `GET` is 405: there is no server-to-client stream, so a server's own notifications are dropped. A call the server has not answered within `SEMITEXA_MCP_HTTP_TIMEOUT` seconds (960 by default) gets an error answer.
 
+### Remote, behind a TLS proxy (a trial VM)
+
+`--remote` serves one tester's trial VM through a TLS proxy (Caddy, nginx) that forwards to the bridge. OAuth is not part of it.
+
+```bash
+SEMITEXA_MCP_HTTP_HOSTS=mcp.example.com \
+  php vendor/semitexa/mcp/bin/mcp-http.php --remote 127.0.0.1:8765 var/mcp-http.token bin/semitexa mcp
+```
+
+The client's URL is `https://mcp.example.com/mcp/<token>`, with the token from the token file. The token is the secret: whoever has the URL drives the project.
+
+- The address is an IP the proxy reaches: loopback when the proxy runs on the host, the host's address on the proxy's network when it runs in a container.
+- A request reaches the server only at `/mcp/<token>`, compared in constant time. Any other path, a wrong token included, is the same 404. No `Authorization` header is read.
+- The `Host` must be one of `SEMITEXA_MCP_HTTP_HOSTS` (comma- or space-separated). A name without a port matches it on any port. A request with an `Origin` is refused.
+- The body cap is 1 MiB. At most 64 connections are held at once (in both modes); past that, 503. A call gets `SEMITEXA_MCP_HTTP_TIMEOUT` seconds, as on this machine.
+- `semitexa_invoke` is not offered: it runs a handler as a request would.
+- Errors carry no internals:
+  - a protocol error keeps its code. Its message becomes a fixed text, except "method not found" and "invalid params", which name only what the client sent. Its `data` is dropped;
+  - a tool that threw says only `<tool> failed.`;
+  - a failed command keeps its output and loses its stderr;
+  - the project's path on this host reads `.`.
+- Keep the path out of the proxy's access log, or treat that log as holding the token.
+
 ## Role in Semitexa
 
 Depends on `semitexa/core`. The tools, resources and prompts come from providers in the installed packages, so a package adds its own without this one knowing it.
