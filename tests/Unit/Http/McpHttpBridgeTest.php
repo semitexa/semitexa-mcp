@@ -373,6 +373,49 @@ final class McpHttpBridgeTest extends TestCase
     }
 
     #[Test]
+    public function a_client_that_goes_away_while_waiting_frees_its_connection(): void
+    {
+        $this->start();
+        self::assertSame(1, preg_match('/MAX_CONNECTIONS = (\d+);/', (string) file_get_contents(self::BRIDGE), $m));
+        $waiting = [];
+        for ($i = 0; $i < (int) $m[1]; $i++) {
+            $waiting[] = $this->open(['jsonrpc' => '2.0', 'id' => $i, 'method' => 'test/hang']);
+        }
+        usleep(500_000);
+        self::assertSame(503, $this->post(['jsonrpc' => '2.0', 'id' => 'full', 'method' => 'tools/list'])['status']);
+
+        foreach ($waiting as $sock) {
+            fclose($sock);
+        }
+        usleep(500_000);
+        self::assertSame(200, $this->post(['jsonrpc' => '2.0', 'id' => 'after', 'method' => 'tools/list'])['status'], 'the calls of clients that left hold no slot');
+    }
+
+    #[Test]
+    public function an_absolute_form_target_is_served(): void
+    {
+        $this->start();
+
+        $answer = $this->raw('POST', 'http://127.0.0.1:' . $this->port . '/mcp', (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list']));
+        self::assertSame(200, $answer['status']);
+        self::assertSame('tools/list', $answer['json']['result']['method']);
+    }
+
+    #[Test]
+    public function in_remote_mode_the_clients_own_id_comes_back_unredacted(): void
+    {
+        $this->start(remote: true);
+        $id = realpath($this->dir) . '/request-1';
+
+        $answer = $this->remote(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'tools/call', 'params' => ['name' => 'semitexa_orient', 'reply' => ['result' => [
+            'content' => [['type' => 'text', 'text' => 'file __ROOT__/a.php']],
+            'isError' => false,
+        ]]]]);
+        self::assertSame($id, $answer['json']['id']);
+        self::assertSame('file ./a.php', $answer['json']['result']['content'][0]['text']);
+    }
+
+    #[Test]
     public function in_remote_mode_the_body_cap_is_one_mebibyte(): void
     {
         $this->start(remote: true);

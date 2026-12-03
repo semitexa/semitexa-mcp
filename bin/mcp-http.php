@@ -150,6 +150,13 @@ final class SemitexaMcpHttpBridge
             foreach ($this->reading as $connection) {
                 $read[] = $connection['sock'];
             }
+            // Watched for the client going away: its slot is freed then, not
+            // when the server answers or the call times out (review of #9).
+            $waitingFor = [];
+            foreach ($this->waiting as $bridgeId => $call) {
+                $read[] = $call['sock'];
+                $waitingFor[(int) $call['sock']] = $bridgeId;
+            }
             $in = $this->child['in'];
             $write = $this->toServer !== '' && is_resource($in) ? [$in] : null;
             $except = null;
@@ -166,6 +173,8 @@ final class SemitexaMcpHttpBridge
                     if (!$this->fromChild()) {
                         return 1;
                     }
+                } elseif (isset($waitingFor[(int) $stream])) {
+                    $this->fromWaiting($waitingFor[(int) $stream]);
                 } else {
                     $this->fromClient((int) $stream);
                 }
@@ -174,6 +183,24 @@ final class SemitexaMcpHttpBridge
         }
 
         return 1;
+    }
+
+    /**
+     * A waiting client sent more, or went away. One request per connection:
+     * what it sends now is dropped; once it has gone, its call is forgotten
+     * and the server's answer, when it comes, is dropped too.
+     */
+    private function fromWaiting(string $bridgeId): void
+    {
+        $call = $this->waiting[$bridgeId] ?? null;
+        if ($call === null) {
+            return; // answered earlier in this pass
+        }
+        $chunk = @fread($call['sock'], 65536);
+        if (($chunk === '' || $chunk === false) && feof($call['sock'])) {
+            unset($this->waiting[$bridgeId]);
+            @fclose($call['sock']);
+        }
     }
 
     private function accept(): void
@@ -272,7 +299,8 @@ final class SemitexaMcpHttpBridge
      */
     private function gate(string $method, string $target, array $headers): ?array
     {
-        $path = explode('?', $target, 2)[0];
+        // An absolute-form target (http://host/mcp) is one HTTP/1.1 servers accept (review of #9).
+        $path = explode('?', (string) preg_replace('~^https?://[^/?#]*~i', '', $target), 2)[0];
         if ($this->remoteHosts !== null) {
             if (!hash_equals('/mcp/' . $this->token, $path)) {
                 return [404, 'Not found.'];
@@ -425,13 +453,14 @@ final class SemitexaMcpHttpBridge
             return; // the call timed out, or the client is gone
         }
         unset($this->waiting[$message->id]);
-        $message->id = $call['id'];
-        if ($this->remoteHosts === null) {
-            $this->respond($call['sock'], 200, self::encode($message));
-
-            return;
+        if ($this->remoteHosts !== null) {
+            // Redacted under the bridge's id, which holds no path: the
+            // client's own id goes back as it sent it (review of #9).
+            $redacted = json_decode($this->withoutRoot(self::encode($this->sanitized($message, $call['method'], $call['tool']))));
+            $message = $redacted instanceof \stdClass ? $redacted : $message;
         }
-        $this->respond($call['sock'], 200, $this->withoutRoot(self::encode($this->sanitized($message, $call['method'], $call['tool']))));
+        $message->id = $call['id'];
+        $this->respond($call['sock'], 200, self::encode($message));
     }
 
     /**
