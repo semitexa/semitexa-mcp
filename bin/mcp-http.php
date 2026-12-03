@@ -48,6 +48,8 @@ final class SemitexaMcpHttpBridge
     private const MAX_BODY_BYTES = 4 * 1024 * 1024;
     /** How long a client may take to send its request. */
     private const READ_SECONDS = 30;
+    /** Bytes waiting to go to a server that is not reading; past it, a new call gets 503. */
+    private const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
 
     /** @var resource */
     private $server;
@@ -63,6 +65,13 @@ final class SemitexaMcpHttpBridge
 
     private int $nextId = 0;
     private string $childBuffer = '';
+
+    /**
+     * Lines for the server that its stdin has not taken yet. The pipe is
+     * non-blocking: a server that stops reading must not stop the loop,
+     * or no timeout fires and no other client is answered (review of #8).
+     */
+    private string $toServer = '';
 
     /** @var list<string> the Host values a request may carry */
     private array $hosts;
@@ -105,9 +114,14 @@ final class SemitexaMcpHttpBridge
             foreach ($this->reading as $connection) {
                 $read[] = $connection['sock'];
             }
-            $write = $except = null;
+            $in = $this->child['in'];
+            $write = $this->toServer !== '' && is_resource($in) ? [$in] : null;
+            $except = null;
             if (@stream_select($read, $write, $except, 1) === false) {
                 continue; // interrupted by a signal
+            }
+            if ($write !== null) {
+                $this->flush();
             }
             foreach ($read as $stream) {
                 if ($stream === $this->server) {
@@ -269,6 +283,17 @@ final class SemitexaMcpHttpBridge
 
             return;
         }
+        if (!is_string($message->id) && !is_int($message->id)) {
+            // Rewritten to a string, an array id would reach the server as a valid request.
+            $this->respond($sock, 400, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32600, 'message' => 'Invalid request: the id must be a string or an integer.']]));
+
+            return;
+        }
+        if (strlen($this->toServer) > self::MAX_QUEUED_BYTES) {
+            $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => $message->id, 'error' => ['code' => -32603, 'message' => 'The Semitexa MCP server is not taking requests. Try again later.']]));
+
+            return;
+        }
         $bridgeId = 'semitexa-http-' . (++$this->nextId);
         $this->waiting[$bridgeId] = ['sock' => $sock, 'id' => $message->id, 'since' => microtime(true)];
         $message->id = $bridgeId;
@@ -353,7 +378,7 @@ final class SemitexaMcpHttpBridge
      */
     private function respond($sock, int $status, string $body, array $extraHeaders = []): void
     {
-        $reasons = [200 => 'OK', 202 => 'Accepted', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found', 405 => 'Method Not Allowed', 408 => 'Request Timeout', 411 => 'Length Required', 413 => 'Content Too Large', 415 => 'Unsupported Media Type', 431 => 'Request Header Fields Too Large', 502 => 'Bad Gateway', 504 => 'Gateway Timeout'];
+        $reasons = [503 => 'Service Unavailable', 200 => 'OK', 202 => 'Accepted', 400 => 'Bad Request', 401 => 'Unauthorized', 403 => 'Forbidden', 404 => 'Not Found', 405 => 'Method Not Allowed', 408 => 'Request Timeout', 411 => 'Length Required', 413 => 'Content Too Large', 415 => 'Unsupported Media Type', 431 => 'Request Header Fields Too Large', 502 => 'Bad Gateway', 504 => 'Gateway Timeout'];
         $head = ["HTTP/1.1 {$status} " . ($reasons[$status] ?? ''), 'Content-Length: ' . strlen($body), 'Cache-Control: no-store', 'Connection: close'];
         if ($body !== '') {
             $head[] = 'Content-Type: application/json';
@@ -379,21 +404,41 @@ final class SemitexaMcpHttpBridge
         @fclose($sock);
     }
 
-    /**
-     * A line to the server. Its stdin may be closed already: fwrite then
-     * throws a TypeError, which `@` does not silence (see mcp-relay.php).
-     */
+    /** A line to the server: queued, and sent as far as its stdin takes it now. */
     private function toChild(string $line): void
+    {
+        $this->toServer .= $line;
+        $this->flush();
+    }
+
+    /**
+     * What the server's stdin takes without blocking. Its stdin may be
+     * closed already: fwrite then throws a TypeError, which `@` does not
+     * silence (see mcp-relay.php).
+     */
+    private function flush(): void
     {
         $in = $this->child['in'] ?? null;
         if (!is_resource($in)) {
+            $this->toServer = '';
+
             return;
         }
         try {
-            @fwrite($in, $line);
-            @fflush($in);
+            while ($this->toServer !== '') {
+                $n = @fwrite($in, substr($this->toServer, 0, 65536));
+                if ($n === false) {
+                    $this->toServer = ''; // gone: the read loop sees it end
+
+                    return;
+                }
+                if ($n === 0) {
+                    return; // full: stream_select says when it takes more
+                }
+                $this->toServer = substr($this->toServer, $n);
+            }
         } catch (\Throwable) {
-            // Gone: the read loop sees it end.
+            $this->toServer = '';
         }
     }
 
@@ -405,6 +450,7 @@ final class SemitexaMcpHttpBridge
         if (!is_resource($proc)) {
             return null;
         }
+        stream_set_blocking($pipes[0], false);
         stream_set_blocking($pipes[1], false);
 
         return ['proc' => $proc, 'in' => $pipes[0], 'out' => $pipes[1]];
@@ -438,15 +484,26 @@ final class SemitexaMcpHttpBridge
     public static function token(string $file): ?string
     {
         if (!is_file($file)) {
+            // Written aside, then linked into place: link() fails when another
+            // start created the file first, and both then use that one's token.
+            // Written in place, a second start could read it half-written or
+            // overwrite it (review of #8).
+            $aside = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
             $old = umask(0o077);
-            $written = @file_put_contents($file, bin2hex(random_bytes(32)) . "\n", LOCK_EX);
+            $written = @file_put_contents($aside, bin2hex(random_bytes(32)) . "\n");
             umask($old);
-            if ($written === false) {
+            if ($written !== false) {
+                @chmod($aside, 0o600);
+                if (!@link($aside, $file) && !is_file($file)) {
+                    @rename($aside, $file); // a filesystem without hard links
+                }
+            }
+            @unlink($aside);
+            if (!is_file($file)) {
                 fwrite(STDERR, "semitexa mcp http: cannot write the token file {$file}\n");
 
                 return null;
             }
-            @chmod($file, 0o600);
         }
         clearstatcache(true, $file);
         if (((int) @fileperms($file) & 0o077) !== 0) {

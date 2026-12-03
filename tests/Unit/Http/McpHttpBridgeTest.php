@@ -152,6 +152,41 @@ final class McpHttpBridgeTest extends TestCase
     }
 
     #[Test]
+    public function a_request_whose_id_is_not_a_string_or_an_integer_is_refused(): void
+    {
+        $this->start();
+        foreach ([[], ['a' => 1], true, 1.5] as $id) {
+            $answer = $this->post(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'tools/list']);
+            self::assertSame(400, $answer['status'], json_encode($id) ?: '');
+            self::assertSame(-32600, $answer['json']['error']['code']);
+        }
+        self::assertSame([], $this->serverSaw());
+    }
+
+    #[Test]
+    public function a_server_that_stops_reading_does_not_stop_the_bridge(): void
+    {
+        $this->start(['SEMITEXA_MCP_HTTP_TIMEOUT' => '1']);
+        $stall = $this->open(['jsonrpc' => '2.0', 'id' => 's', 'method' => 'test/stall']);
+        usleep(200_000);
+        $started = microtime(true);
+        // Far more than a pipe holds: a blocking write would wait for the server.
+        $big = [];
+        foreach ([1, 2, 3] as $id) {
+            $big[$id] = $this->open(['jsonrpc' => '2.0', 'id' => $id, 'method' => 'tools/list', 'params' => ['pad' => str_repeat('x', 1024 * 1024)]]);
+        }
+
+        self::assertSame(405, $this->raw('GET', '/mcp', '', [])['status'], 'another client is answered meanwhile');
+        $first = $this->read($big[1]);
+        self::assertSame(504, $first['status']);
+        self::assertSame(1, $first['json']['id']);
+        self::assertLessThan(5.0, microtime(true) - $started, 'the timeout fired while the server was not reading');
+        fclose($stall);
+        fclose($big[2]);
+        fclose($big[3]);
+    }
+
+    #[Test]
     public function a_call_the_server_never_answers_gets_an_error_answer(): void
     {
         $this->start(['SEMITEXA_MCP_HTTP_TIMEOUT' => '1']);
@@ -334,7 +369,10 @@ final class McpHttpBridgeTest extends TestCase
     private function serverSaw(): array
     {
         usleep(100_000);
-        $lines = array_filter(explode("\n", (string) file_get_contents($this->log)));
+        $raw = file_get_contents($this->log);
+        // An unreadable log must not read as "the server saw nothing" (review of #8).
+        self::assertIsString($raw, 'the server log could not be read');
+        $lines = array_filter(explode("\n", $raw));
 
         return array_values(array_map(static fn (string $l): array => (array) json_decode($l, true), $lines));
     }

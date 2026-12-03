@@ -32,10 +32,15 @@ Protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05` are answered; a cl
 
 ### Over HTTP, on this machine
 
-For a client that connects only over HTTP, `bin/mcp-http.php` serves the same server over Streamable HTTP. It runs on the host, from the project root:
+For a client that connects only over HTTP, `bin/mcp-http.php` serves the same server over Streamable HTTP. Start it on the host, from the project root, and leave it running in that terminal:
 
 ```bash
 php vendor/semitexa/mcp/bin/mcp-http.php 127.0.0.1:8765 var/mcp-http.token bin/semitexa mcp
+```
+
+Then, in a second terminal, register it with the client:
+
+```bash
 claude mcp add --transport http semitexa http://127.0.0.1:8765/mcp \
   --header "Authorization: Bearer $(cat var/mcp-http.token)"
 ```
