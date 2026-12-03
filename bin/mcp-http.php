@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /*
- * Serves a stdio MCP server over Streamable HTTP, on this machine only.
+ * Serves a stdio MCP server over Streamable HTTP: on this machine, or in
+ * remote mode behind a TLS proxy (a trial VM).
  *
  * Some MCP clients connect only over HTTP. This bridge runs on the HOST, next
  * to mcp-relay.php, and starts the server command as a child (`bin/semitexa
@@ -27,6 +28,24 @@ declare(strict_types=1);
  * - JSON content, a supported MCP-Protocol-Version when one is sent, a
  *   Content-Length within the cap, one message per request (no batches).
  *
+ * Remote mode (`--remote`) is for a trial VM whose TLS proxy forwards to the
+ * bridge. The address may be any IP the proxy reaches. Instead of the bearer
+ * token and the loopback Host:
+ * - the token is the path: /mcp/<token>, compared in constant time. A wrong or
+ *   missing one is a 404, the same answer as any other path, so a scanner
+ *   learns nothing. No Authorization header is read.
+ * - the Host must be one of SEMITEXA_MCP_HTTP_HOSTS (the names the proxy is
+ *   reached by; a name without a port matches it on any port).
+ * - the body cap is 1 MiB.
+ * - semitexa_invoke is not offered: tools/list leaves it out and a call to it
+ *   is answered "unknown tool" without reaching the server.
+ * - errors carry no internals: a protocol error keeps its code and gets a
+ *   fixed message (but "method not found" and "invalid params", which name
+ *   only what the client sent), a tool that threw says only that it failed, a
+ *   failed command's stderr is dropped (its output stays: it is what the
+ *   agent acts on), and the project's path on this host reads ".".
+ * Both modes take at most MAX_CONNECTIONS connections at once; past it, 503.
+ *
  * Request ids are rewritten on the way in and restored on the way out, so two
  * clients that both send id 1 each get their own answer. A call the server has
  * not answered in SEMITEXA_MCP_HTTP_TIMEOUT seconds (960 by default: ai:verify
@@ -34,6 +53,8 @@ declare(strict_types=1);
  * gets an error answer and the bridge exits. Plain PHP, no autoloader.
  *
  *     php mcp-http.php <127.0.0.1:port> <token file> <server command> [args...]
+ *     SEMITEXA_MCP_HTTP_HOSTS=mcp.example.com \
+ *       php mcp-http.php --remote <ip:port> <token file> <server command> [args...]
  */
 
 final class SemitexaMcpHttpBridge
@@ -46,6 +67,13 @@ final class SemitexaMcpHttpBridge
 
     private const MAX_HEADER_BYTES = 16384;
     private const MAX_BODY_BYTES = 4 * 1024 * 1024;
+    private const REMOTE_MAX_BODY_BYTES = 1024 * 1024;
+    /** Connections being read or waiting for an answer; past it, a new one gets 503. */
+    public const MAX_CONNECTIONS = 64;
+    /** Tools a remote client is not offered. */
+    public const REMOTE_HIDDEN_TOOLS = ['semitexa_invoke'];
+    /** What a remote client reads for a protocol error that might carry internals. */
+    private const REMOTE_ERROR = 'The Semitexa MCP server could not answer this request.';
     /** How long a client may take to send its request. */
     private const READ_SECONDS = 30;
     /** Bytes waiting to go to a server that is not reading; past it, a new call gets 503. */
@@ -57,10 +85,10 @@ final class SemitexaMcpHttpBridge
     /** @var array{proc: resource, in: resource, out: resource}|null */
     private ?array $child = null;
 
-    /** @var array<int, array{sock: resource, buf: string, since: float}> connections still sending their request */
+    /** @var array<int, array{sock: resource, buf: string, since: float, passed: bool}> connections still sending their request; passed once its headers passed the gate */
     private array $reading = [];
 
-    /** @var array<string, array{sock: resource, id: mixed, since: float}> bridge id => the call waiting for it */
+    /** @var array<string, array{sock: resource, id: mixed, since: float, method: string, tool: ?string, eof: bool}> bridge id => the call waiting for it; eof once its client stopped sending */
     private array $waiting = [];
 
     private int $nextId = 0;
@@ -76,13 +104,19 @@ final class SemitexaMcpHttpBridge
     /** @var list<string> the Host values a request may carry */
     private array $hosts;
 
-    /** @param list<string> $command */
+    /**
+     * @param list<string> $command
+     * @param list<string>|null $remoteHosts the Host values remote mode allows; null on this machine only
+     * @param string $root the project's path on this host, which a remote client reads as "."
+     */
     public function __construct(
         private readonly string $host,
         private readonly int $port,
         private readonly string $token,
         private readonly array $command,
         private readonly int $timeout,
+        private readonly ?array $remoteHosts = null,
+        private readonly string $root = '',
     ) {
     }
 
@@ -106,13 +140,24 @@ final class SemitexaMcpHttpBridge
 
             return 1;
         }
-        fwrite(STDERR, "semitexa mcp http: listening on http://{$address}:{$port}/mcp\n");
+        fwrite(STDERR, $this->remoteHosts === null
+            ? "semitexa mcp http: listening on http://{$address}:{$port}/mcp\n"
+            : "semitexa mcp http: listening on http://{$address}:{$port}/mcp/<token> (remote mode, Host: " . implode(', ', $this->remoteHosts) . ")\n");
 
         while ($this->child !== null) {
             $out = $this->child['out'];
             $read = [$this->server, $out];
             foreach ($this->reading as $connection) {
                 $read[] = $connection['sock'];
+            }
+            // Watched for the client going away: its slot is freed then, not
+            // when the server answers or the call times out (review of #9).
+            $waitingFor = [];
+            foreach ($this->waiting as $bridgeId => $call) {
+                if (!$call['eof']) {
+                    $read[] = $call['sock'];
+                    $waitingFor[(int) $call['sock']] = $bridgeId;
+                }
             }
             $in = $this->child['in'];
             $write = $this->toServer !== '' && is_resource($in) ? [$in] : null;
@@ -130,6 +175,8 @@ final class SemitexaMcpHttpBridge
                     if (!$this->fromChild()) {
                         return 1;
                     }
+                } elseif (isset($waitingFor[(int) $stream])) {
+                    $this->fromWaiting($waitingFor[(int) $stream]);
                 } else {
                     $this->fromClient((int) $stream);
                 }
@@ -140,14 +187,51 @@ final class SemitexaMcpHttpBridge
         return 1;
     }
 
+    /**
+     * A waiting client sent more, or stopped sending. One request per
+     * connection: what it sends now is dropped. At its EOF the client may
+     * have gone, or only closed its write side and still read (review of #9):
+     * the call is kept and still answered, but no longer counts against
+     * MAX_CONNECTIONS. Past MAX_CONNECTIONS such calls, the oldest is dropped.
+     */
+    private function fromWaiting(string $bridgeId): void
+    {
+        $call = $this->waiting[$bridgeId] ?? null;
+        if ($call === null) {
+            return; // answered earlier in this pass
+        }
+        $chunk = @fread($call['sock'], 65536);
+        if (($chunk !== '' && $chunk !== false) || !feof($call['sock'])) {
+            return;
+        }
+        $this->waiting[$bridgeId]['eof'] = true;
+        $ended = array_keys(array_filter($this->waiting, static fn (array $c): bool => $c['eof']));
+        if (count($ended) > self::MAX_CONNECTIONS) {
+            $oldest = $ended[0]; // insertion order is the order the calls came in
+            @fclose($this->waiting[$oldest]['sock']);
+            unset($this->waiting[$oldest]);
+        }
+    }
+
+    /** Connections that count against MAX_CONNECTIONS: being read, or waiting with the client still sending. */
+    private function held(): int
+    {
+        return count($this->reading) + count(array_filter($this->waiting, static fn (array $c): bool => !$c['eof']));
+    }
+
     private function accept(): void
     {
         $sock = @stream_socket_accept($this->server, 0);
         if ($sock === false) {
             return;
         }
+        if ($this->held() >= self::MAX_CONNECTIONS) {
+            $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32000, 'message' => 'Too many connections. Try again later.']]));
+
+            return;
+        }
         stream_set_blocking($sock, false);
-        $this->reading[(int) $sock] = ['sock' => $sock, 'buf' => '', 'since' => microtime(true)];
+        $this->reading[(int) $sock] = ['sock' => $sock, 'buf' => '', 'since' => microtime(true), 'passed' => false];
     }
 
     private function fromClient(int $key): void
@@ -207,10 +291,12 @@ final class SemitexaMcpHttpBridge
 
         $refusal = $this->gate($method, $target, $headers);
         if ($refusal !== null) {
-            $this->refuse($key, $refusal[0], $refusal[1], $refusal[0] === 401 ? ['WWW-Authenticate: Bearer'] : []);
+            // In remote mode a gate's 404 is the token's; what it refuses after that is said as it is.
+            $this->refuse($key, $refusal[0], $refusal[1], $refusal[0] === 401 ? ['WWW-Authenticate: Bearer'] : [], afterToken: $refusal[0] !== 404);
 
             return;
         }
+        $this->reading[$key]['passed'] = true;
 
         $length = (int) $headers['content-length'];
         $body = substr($connection['buf'], $end + 4);
@@ -229,18 +315,32 @@ final class SemitexaMcpHttpBridge
      */
     private function gate(string $method, string $target, array $headers): ?array
     {
-        if ((string) parse_url($target, PHP_URL_PATH) !== '/mcp') {
-            return [404, 'Not found. The MCP endpoint is /mcp.'];
-        }
-        if (!in_array(strtolower($headers['host'] ?? ''), $this->hosts, true)) {
-            return [403, 'Host not allowed.'];
-        }
-        if (isset($headers['origin'])) {
-            return [403, 'Requests from a web page are not allowed.'];
-        }
-        $authorization = $headers['authorization'] ?? '';
-        if (strncasecmp($authorization, 'Bearer ', 7) !== 0 || !hash_equals($this->token, substr($authorization, 7))) {
-            return [401, 'Missing or wrong bearer token.'];
+        // An absolute-form target (http://host/mcp) is one HTTP/1.1 servers accept (review of #9).
+        $path = explode('?', (string) preg_replace('~^https?://[^/?#]*~i', '', $target), 2)[0];
+        if ($this->remoteHosts !== null) {
+            if (!hash_equals('/mcp/' . $this->token, $path)) {
+                return [404, 'Not found.'];
+            }
+            if (!$this->remoteHostAllowed(strtolower($headers['host'] ?? ''))) {
+                return [403, 'Host not allowed.'];
+            }
+            if (isset($headers['origin'])) {
+                return [403, 'Requests from a web page are not allowed.'];
+            }
+        } else {
+            if ($path !== '/mcp') {
+                return [404, 'Not found. The MCP endpoint is /mcp.'];
+            }
+            if (!in_array(strtolower($headers['host'] ?? ''), $this->hosts, true)) {
+                return [403, 'Host not allowed.'];
+            }
+            if (isset($headers['origin'])) {
+                return [403, 'Requests from a web page are not allowed.'];
+            }
+            $authorization = $headers['authorization'] ?? '';
+            if (strncasecmp($authorization, 'Bearer ', 7) !== 0 || !hash_equals($this->token, substr($authorization, 7))) {
+                return [401, 'Missing or wrong bearer token.'];
+            }
         }
         if ($method !== 'POST') {
             return [405, 'Only POST is served: this bridge opens no server-to-client stream.'];
@@ -257,11 +357,21 @@ final class SemitexaMcpHttpBridge
         if (!isset($headers['content-length']) || !ctype_digit($headers['content-length'])) {
             return [411, 'Content-Length required.'];
         }
-        if ((int) $headers['content-length'] > self::MAX_BODY_BYTES) {
+        if ((int) $headers['content-length'] > ($this->remoteHosts === null ? self::MAX_BODY_BYTES : self::REMOTE_MAX_BODY_BYTES)) {
             return [413, 'Request body too large.'];
         }
 
         return null;
+    }
+
+    /** A Host remote mode serves: one listed, or a listed name without a port, on any port. */
+    private function remoteHostAllowed(string $host): bool
+    {
+        if (in_array($host, $this->remoteHosts ?? [], true)) {
+            return true;
+        }
+
+        return preg_match('/^(.+):\d{1,5}$/', $host, $m) === 1 && in_array($m[1], $this->remoteHosts ?? [], true);
     }
 
     /** @param resource $sock */
@@ -284,6 +394,14 @@ final class SemitexaMcpHttpBridge
 
             return;
         }
+        if (!isset($message->method) && ($this->remoteHosts !== null || (is_string($message->id ?? null) && str_starts_with($message->id, 'semitexa-http-')))) {
+            // An answer to a server request: the bridge passes no server
+            // request on, so there is none to answer, and one under a bridge
+            // id would be delivered to another client's waiting call.
+            $this->respond($sock, 202, '');
+
+            return;
+        }
         if (!isset($message->method) || !property_exists($message, 'id')) {
             // A notification, or the client's answer to the server: nothing comes back.
             $this->toChild(self::encode($message));
@@ -297,8 +415,15 @@ final class SemitexaMcpHttpBridge
 
             return;
         }
+        $method = is_string($message->method) ? $message->method : '';
+        $tool = $method === 'tools/call' && ($message->params ?? null) instanceof \stdClass && is_string($message->params->name ?? null) ? $message->params->name : null;
+        if ($this->remoteHosts !== null && $tool !== null && in_array($tool, self::REMOTE_HIDDEN_TOOLS, true)) {
+            $this->respond($sock, 200, self::encode(['jsonrpc' => '2.0', 'id' => $message->id, 'error' => ['code' => -32602, 'message' => "Unknown tool: {$tool}"]]));
+
+            return;
+        }
         $bridgeId = 'semitexa-http-' . (++$this->nextId);
-        $this->waiting[$bridgeId] = ['sock' => $sock, 'id' => $message->id, 'since' => microtime(true)];
+        $this->waiting[$bridgeId] = ['sock' => $sock, 'id' => $message->id, 'since' => microtime(true), 'method' => $method, 'tool' => $tool, 'eof' => false];
         $message->id = $bridgeId;
         $this->toChild(self::encode($message));
     }
@@ -344,8 +469,87 @@ final class SemitexaMcpHttpBridge
             return; // the call timed out, or the client is gone
         }
         unset($this->waiting[$message->id]);
+        if ($this->remoteHosts !== null) {
+            // Redacted under the bridge's id, which holds no path: the
+            // client's own id goes back as it sent it (review of #9).
+            $redacted = json_decode($this->withoutRoot(self::encode($this->sanitized($message, $call['method'], $call['tool']))));
+            $message = $redacted instanceof \stdClass ? $redacted : $message;
+        }
         $message->id = $call['id'];
         $this->respond($call['sock'], 200, self::encode($message));
+    }
+
+    /**
+     * The server's answer as a remote client may read it: see the class
+     * comment, "errors carry no internals".
+     */
+    private function sanitized(\stdClass $message, string $method, ?string $tool): \stdClass
+    {
+        if (property_exists($message, 'error')) {
+            $error = $message->error instanceof \stdClass ? $message->error : new \stdClass();
+            $code = is_int($error->code ?? null) ? $error->code : -32603;
+            $plain = in_array($code, [-32601, -32602], true) && is_string($error->message ?? null);
+            $message->error = (object) ['code' => $code, 'message' => $plain ? $error->message : self::REMOTE_ERROR];
+
+            return $message;
+        }
+        $result = $message->result ?? null;
+        if (!$result instanceof \stdClass) {
+            return $message;
+        }
+        if ($method === 'tools/list' && is_array($result->tools ?? null)) {
+            $result->tools = array_values(array_filter(
+                $result->tools,
+                static fn (mixed $t): bool => !($t instanceof \stdClass && in_array($t->name ?? null, self::REMOTE_HIDDEN_TOOLS, true)),
+            ));
+        }
+        if ($method === 'tools/call' && ($result->isError ?? false) === true) {
+            if (($result->structuredContent ?? null) instanceof \stdClass) {
+                unset($result->structuredContent->stderr);
+            }
+            foreach (is_array($result->content ?? null) ? $result->content : [] as $block) {
+                if ($block instanceof \stdClass && is_string($block->text ?? null)) {
+                    $block->text = self::failureText($block->text, $tool);
+                }
+            }
+        }
+
+        return $message;
+    }
+
+    /**
+     * A failed tool's text without internals: "<tool> failed: <exception
+     * message>" (McpServer::callTool) is cut to "<tool> failed.", and the
+     * JSON detail of a failed command (CommandTools::answer) loses its stderr.
+     */
+    public static function failureText(string $text, ?string $tool): string
+    {
+        if ($tool !== null && str_starts_with($text, "{$tool} failed: ")) {
+            return "{$tool} failed.";
+        }
+        $nl = strpos($text, "\n");
+        if ($nl === false) {
+            return $text;
+        }
+        $detail = json_decode(substr($text, $nl + 1));
+        if (!$detail instanceof \stdClass || !property_exists($detail, 'stderr')) {
+            return $text;
+        }
+        unset($detail->stderr);
+
+        return substr($text, 0, $nl + 1) . json_encode($detail, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /** The project's path on this host, as "." in what a remote client reads. */
+    private function withoutRoot(string $encoded): string
+    {
+        if (strlen($this->root) < 2) {
+            return $encoded;
+        }
+        // As the answer carries it: JSON-escaped, slashes unescaped (self::encode).
+        $root = substr((string) json_encode($this->root, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 1, -1);
+
+        return (string) preg_replace('~' . preg_quote($root, '~') . '(?![\w.-])~', '.', $encoded);
     }
 
     private function expire(): void
@@ -364,9 +568,18 @@ final class SemitexaMcpHttpBridge
         }
     }
 
-    /** @param list<string> $extraHeaders */
-    private function refuse(int $key, int $status, string $reason, array $extraHeaders = []): void
+    /**
+     * In remote mode a request that has not shown the token is refused with
+     * the same 404 as a wrong path, whatever is wrong with it: a malformed or
+     * slow request must not tell a scanner what answers here.
+     *
+     * @param list<string> $extraHeaders
+     */
+    private function refuse(int $key, int $status, string $reason, array $extraHeaders = [], bool $afterToken = false): void
     {
+        if ($this->remoteHosts !== null && !$afterToken && !$this->reading[$key]['passed']) {
+            [$status, $reason, $extraHeaders] = [404, 'Not found.', []];
+        }
         $sock = $this->reading[$key]['sock'];
         unset($this->reading[$key]);
         $this->respond($sock, $status, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32000, 'message' => $reason]]), $extraHeaders);
@@ -524,6 +737,48 @@ final class SemitexaMcpHttpBridge
     }
 
     /**
+     * Host and port of an IP address, for remote mode; null for anything
+     * else (a name would be resolved who knows where).
+     *
+     * @return array{0: string, 1: int}|null
+     */
+    public static function ipAddress(string $listen): ?array
+    {
+        if (preg_match('/^(?:\[([0-9a-f:]+)\]|([0-9.]+)):(\d{1,5})$/i', $listen, $m) !== 1 || (int) $m[3] > 65535) {
+            return null;
+        }
+        $host = $m[1] !== '' ? $m[1] : $m[2];
+
+        return filter_var($host, FILTER_VALIDATE_IP) !== false ? [$host, (int) $m[3]] : null;
+    }
+
+    /**
+     * The Host values remote mode allows, from SEMITEXA_MCP_HTTP_HOSTS
+     * (comma- or space-separated); null, with the reason on stderr, when
+     * there are none or one is not a host name.
+     *
+     * @return list<string>|null
+     */
+    public static function remoteHosts(string $setting): ?array
+    {
+        $hosts = array_values(array_filter(preg_split('/[\s,]+/', strtolower($setting)) ?: [], static fn (string $h): bool => $h !== ''));
+        if ($hosts === []) {
+            fwrite(STDERR, "semitexa mcp http: remote mode needs SEMITEXA_MCP_HTTP_HOSTS, the names the TLS proxy is reached by (e.g. mcp.example.com)\n");
+
+            return null;
+        }
+        foreach ($hosts as $host) {
+            if (preg_match('/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/', $host) !== 1) {
+                fwrite(STDERR, "semitexa mcp http: {$host} in SEMITEXA_MCP_HTTP_HOSTS is not a host name\n");
+
+                return null;
+            }
+        }
+
+        return $hosts;
+    }
+
+    /**
      * Host and port of a loopback address; null for any other. Reaching
      * past this machine needs more than a bearer token in plain HTTP.
      *
@@ -546,18 +801,48 @@ final class SemitexaMcpHttpBridge
 // A warning on stdout is nobody's business; the operator reads stderr.
 ini_set('display_errors', 'stderr');
 
-if (PHP_SAPI !== 'cli' || $argc < 4) {
-    fwrite(STDERR, "usage: php mcp-http.php <127.0.0.1:port> <token file> <server command> [args...]\n");
+$remote = ($argv[1] ?? '') === '--remote';
+$args = array_slice($argv, $remote ? 2 : 1);
+if (PHP_SAPI !== 'cli' || count($args) < 3) {
+    fwrite(STDERR, "usage: php mcp-http.php [--remote] <address:port> <token file> <server command> [args...]\n"
+        . "  without --remote: a loopback address, and clients send Authorization: Bearer <token>\n"
+        . "  with --remote: an IP address a TLS proxy forwards to, the token is the path /mcp/<token>,\n"
+        . "  and SEMITEXA_MCP_HTTP_HOSTS names the Host values allowed\n");
     exit(2);
 }
-$listen = SemitexaMcpHttpBridge::loopback($argv[1]);
-if ($listen === null) {
-    fwrite(STDERR, "semitexa mcp http: {$argv[1]} is not a loopback address (127.0.0.1:PORT, [::1]:PORT or localhost:PORT); this bridge serves this machine only\n");
-    exit(2);
+if ($remote) {
+    $listen = SemitexaMcpHttpBridge::ipAddress($args[0]);
+    if ($listen === null) {
+        fwrite(STDERR, "semitexa mcp http: {$args[0]} is not an IP address and port (10.0.0.5:8765, [fd00::5]:8765)\n");
+        exit(2);
+    }
+    $remoteHosts = SemitexaMcpHttpBridge::remoteHosts((string) getenv('SEMITEXA_MCP_HTTP_HOSTS'));
+    if ($remoteHosts === null) {
+        exit(2);
+    }
+    if (SemitexaMcpHttpBridge::loopback($args[0]) === null) {
+        fwrite(STDERR, "semitexa mcp http: {$args[0]} is not loopback: let only the TLS proxy reach this port (a firewall), "
+            . "or anyone can hold its " . SemitexaMcpHttpBridge::MAX_CONNECTIONS . " connections without the token\n");
+    }
+} else {
+    $listen = SemitexaMcpHttpBridge::loopback($args[0]);
+    if ($listen === null) {
+        fwrite(STDERR, "semitexa mcp http: {$args[0]} is not a loopback address (127.0.0.1:PORT, [::1]:PORT or localhost:PORT); this bridge serves this machine only (--remote serves a TLS proxy)\n");
+        exit(2);
+    }
+    $remoteHosts = null;
 }
-$token = SemitexaMcpHttpBridge::token($argv[2]);
+$token = SemitexaMcpHttpBridge::token($args[1]);
 if ($token === null) {
     exit(2);
 }
 
-exit((new SemitexaMcpHttpBridge($listen[0], $listen[1], $token, array_slice($argv, 3), max(1, (int) (getenv('SEMITEXA_MCP_HTTP_TIMEOUT') ?: 960))))->run());
+exit((new SemitexaMcpHttpBridge(
+    $listen[0],
+    $listen[1],
+    $token,
+    array_slice($args, 2),
+    max(1, (int) (getenv('SEMITEXA_MCP_HTTP_TIMEOUT') ?: 960)),
+    $remoteHosts,
+    (string) realpath('.'),
+))->run());
