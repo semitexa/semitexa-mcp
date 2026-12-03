@@ -88,7 +88,7 @@ final class SemitexaMcpHttpBridge
     /** @var array<int, array{sock: resource, buf: string, since: float, passed: bool}> connections still sending their request; passed once its headers passed the gate */
     private array $reading = [];
 
-    /** @var array<string, array{sock: resource, id: mixed, since: float, method: string, tool: ?string}> bridge id => the call waiting for it */
+    /** @var array<string, array{sock: resource, id: mixed, since: float, method: string, tool: ?string, eof: bool}> bridge id => the call waiting for it; eof once its client stopped sending */
     private array $waiting = [];
 
     private int $nextId = 0;
@@ -154,8 +154,10 @@ final class SemitexaMcpHttpBridge
             // when the server answers or the call times out (review of #9).
             $waitingFor = [];
             foreach ($this->waiting as $bridgeId => $call) {
-                $read[] = $call['sock'];
-                $waitingFor[(int) $call['sock']] = $bridgeId;
+                if (!$call['eof']) {
+                    $read[] = $call['sock'];
+                    $waitingFor[(int) $call['sock']] = $bridgeId;
+                }
             }
             $in = $this->child['in'];
             $write = $this->toServer !== '' && is_resource($in) ? [$in] : null;
@@ -186,9 +188,11 @@ final class SemitexaMcpHttpBridge
     }
 
     /**
-     * A waiting client sent more, or went away. One request per connection:
-     * what it sends now is dropped; once it has gone, its call is forgotten
-     * and the server's answer, when it comes, is dropped too.
+     * A waiting client sent more, or stopped sending. One request per
+     * connection: what it sends now is dropped. At its EOF the client may
+     * have gone, or only closed its write side and still read (review of #9):
+     * the call is kept and still answered, but no longer counts against
+     * MAX_CONNECTIONS. Past MAX_CONNECTIONS such calls, the oldest is dropped.
      */
     private function fromWaiting(string $bridgeId): void
     {
@@ -197,10 +201,22 @@ final class SemitexaMcpHttpBridge
             return; // answered earlier in this pass
         }
         $chunk = @fread($call['sock'], 65536);
-        if (($chunk === '' || $chunk === false) && feof($call['sock'])) {
-            unset($this->waiting[$bridgeId]);
-            @fclose($call['sock']);
+        if (($chunk !== '' && $chunk !== false) || !feof($call['sock'])) {
+            return;
         }
+        $this->waiting[$bridgeId]['eof'] = true;
+        $ended = array_keys(array_filter($this->waiting, static fn (array $c): bool => $c['eof']));
+        if (count($ended) > self::MAX_CONNECTIONS) {
+            $oldest = $ended[0]; // insertion order is the order the calls came in
+            @fclose($this->waiting[$oldest]['sock']);
+            unset($this->waiting[$oldest]);
+        }
+    }
+
+    /** Connections that count against MAX_CONNECTIONS: being read, or waiting with the client still sending. */
+    private function held(): int
+    {
+        return count($this->reading) + count(array_filter($this->waiting, static fn (array $c): bool => !$c['eof']));
     }
 
     private function accept(): void
@@ -209,7 +225,7 @@ final class SemitexaMcpHttpBridge
         if ($sock === false) {
             return;
         }
-        if (count($this->reading) + count($this->waiting) >= self::MAX_CONNECTIONS) {
+        if ($this->held() >= self::MAX_CONNECTIONS) {
             $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32000, 'message' => 'Too many connections. Try again later.']]));
 
             return;
@@ -407,7 +423,7 @@ final class SemitexaMcpHttpBridge
             return;
         }
         $bridgeId = 'semitexa-http-' . (++$this->nextId);
-        $this->waiting[$bridgeId] = ['sock' => $sock, 'id' => $message->id, 'since' => microtime(true), 'method' => $method, 'tool' => $tool];
+        $this->waiting[$bridgeId] = ['sock' => $sock, 'id' => $message->id, 'since' => microtime(true), 'method' => $method, 'tool' => $tool, 'eof' => false];
         $message->id = $bridgeId;
         $this->toChild(self::encode($message));
     }

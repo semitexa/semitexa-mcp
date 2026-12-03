@@ -2,7 +2,7 @@
 
 // A stand-in MCP server for McpHttpBridgeTest: logs every line it receives,
 // answers a request with the method it was asked and its params, says nothing
-// to `test/hang`, stops reading its stdin on `test/stall` (6 seconds, or params.seconds), and
+// to `test/hang`, answers `test/slow` after params.seconds (1), stops reading its stdin on `test/stall` (6 seconds, or params.seconds), and
 // exits without answering on `test/die`. A request whose params carry `reply`
 // is answered with that reply (`result` or `error`), `__ROOT__` in it read as
 // the directory of the log. tools/list also lists three tools.
@@ -21,6 +21,9 @@ while (($line = fgets(STDIN)) !== false) {
     if ($method === 'test/stall') {
         sleep((int) ($message['params']['seconds'] ?? 6));
         continue;
+    }
+    if ($method === 'test/slow') {
+        sleep((int) ($message['params']['seconds'] ?? 1));
     }
     if ($method === 'test/hang') {
         continue;

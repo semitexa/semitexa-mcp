@@ -392,6 +392,20 @@ final class McpHttpBridgeTest extends TestCase
     }
 
     #[Test]
+    public function a_client_that_only_closed_its_write_side_still_gets_its_answer(): void
+    {
+        $this->start();
+        $sock = $this->open(['jsonrpc' => '2.0', 'id' => 'half', 'method' => 'test/slow', 'params' => ['seconds' => 1]]);
+        usleep(200_000);
+        stream_socket_shutdown($sock, STREAM_SHUT_WR);
+
+        $answer = $this->read($sock);
+        self::assertSame(200, $answer['status']);
+        self::assertSame('half', $answer['json']['id']);
+        self::assertSame('test/slow', $answer['json']['result']['method']);
+    }
+
+    #[Test]
     public function an_absolute_form_target_is_served(): void
     {
         $this->start();
