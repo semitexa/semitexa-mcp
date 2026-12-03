@@ -2,7 +2,7 @@
 
 // A stand-in MCP server for McpHttpBridgeTest: logs every line it receives,
 // answers a request with the method it was asked and its params, says nothing
-// to `test/hang`, stops reading its stdin for 6 seconds on `test/stall`, and
+// to `test/hang`, stops reading its stdin on `test/stall` (6 seconds, or params.seconds), and
 // exits without answering on `test/die`.
 $log = $argv[1];
 while (($line = fgets(STDIN)) !== false) {
@@ -16,7 +16,7 @@ while (($line = fgets(STDIN)) !== false) {
         exit(0);
     }
     if ($method === 'test/stall') {
-        sleep(6);
+        sleep((int) ($message['params']['seconds'] ?? 6));
         continue;
     }
     if ($method === 'test/hang') {

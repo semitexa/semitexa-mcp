@@ -190,7 +190,10 @@ final class McpHttpBridgeTest extends TestCase
     public function notifications_to_a_server_that_stops_reading_do_not_grow_the_queue_without_end(): void
     {
         $this->start();
-        $stall = $this->open(['jsonrpc' => '2.0', 'id' => 's', 'method' => 'test/stall']);
+        // Long enough that the server never reads again during the test: with
+        // 6 seconds, seven 3.5 MiB posts on a loaded machine outlasted the
+        // stall, the server drained the queue and no 503 came (review, mcp#8).
+        $stall = $this->open(['jsonrpc' => '2.0', 'id' => 's', 'method' => 'test/stall', 'params' => ['seconds' => 30]]);
         usleep(200_000);
         $statuses = [];
         // 3.5 MiB each, under the 4 MiB body cap: the sixth passes the 16 MiB queue cap.
