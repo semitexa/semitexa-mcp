@@ -276,6 +276,14 @@ final class SemitexaMcpHttpBridge
 
             return;
         }
+        if (strlen($this->toServer) > self::MAX_QUEUED_BYTES) {
+            // Whatever the message: a server that is not reading must not grow
+            // the queue until the bridge runs out of memory (review of #8).
+            $id = isset($message->method) && property_exists($message, 'id') && (is_string($message->id) || is_int($message->id)) ? $message->id : null;
+            $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => -32603, 'message' => 'The Semitexa MCP server is not taking requests. Try again later.']]));
+
+            return;
+        }
         if (!isset($message->method) || !property_exists($message, 'id')) {
             // A notification, or the client's answer to the server: nothing comes back.
             $this->toChild(self::encode($message));
@@ -286,11 +294,6 @@ final class SemitexaMcpHttpBridge
         if (!is_string($message->id) && !is_int($message->id)) {
             // Rewritten to a string, an array id would reach the server as a valid request.
             $this->respond($sock, 400, self::encode(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32600, 'message' => 'Invalid request: the id must be a string or an integer.']]));
-
-            return;
-        }
-        if (strlen($this->toServer) > self::MAX_QUEUED_BYTES) {
-            $this->respond($sock, 503, self::encode(['jsonrpc' => '2.0', 'id' => $message->id, 'error' => ['code' => -32603, 'message' => 'The Semitexa MCP server is not taking requests. Try again later.']]));
 
             return;
         }
@@ -487,20 +490,19 @@ final class SemitexaMcpHttpBridge
             // Written aside, then linked into place: link() fails when another
             // start created the file first, and both then use that one's token.
             // Written in place, a second start could read it half-written or
-            // overwrite it (review of #8).
+            // overwrite it, and so could rename(): with no hard links, the
+            // bridge does not start (review of #8).
             $aside = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
             $old = umask(0o077);
             $written = @file_put_contents($aside, bin2hex(random_bytes(32)) . "\n");
             umask($old);
             if ($written !== false) {
                 @chmod($aside, 0o600);
-                if (!@link($aside, $file) && !is_file($file)) {
-                    @rename($aside, $file); // a filesystem without hard links
-                }
+                @link($aside, $file);
             }
             @unlink($aside);
             if (!is_file($file)) {
-                fwrite(STDERR, "semitexa mcp http: cannot write the token file {$file}\n");
+                fwrite(STDERR, "semitexa mcp http: cannot create the token file {$file} (its directory must be writable and support hard links); create it yourself, mode 0600, with 64 random hex characters\n");
 
                 return null;
             }

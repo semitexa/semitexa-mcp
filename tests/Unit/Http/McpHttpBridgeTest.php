@@ -187,6 +187,23 @@ final class McpHttpBridgeTest extends TestCase
     }
 
     #[Test]
+    public function notifications_to_a_server_that_stops_reading_do_not_grow_the_queue_without_end(): void
+    {
+        $this->start();
+        $stall = $this->open(['jsonrpc' => '2.0', 'id' => 's', 'method' => 'test/stall']);
+        usleep(200_000);
+        $statuses = [];
+        // 3.5 MiB each, under the 4 MiB body cap: the sixth passes the 16 MiB queue cap.
+        for ($i = 0; $i < 7; $i++) {
+            $statuses[] = $this->post(['jsonrpc' => '2.0', 'method' => 'notifications/test', 'params' => ['pad' => str_repeat('x', 3584 * 1024)]])['status'];
+        }
+
+        self::assertSame(202, $statuses[0]);
+        self::assertSame(503, $statuses[6], 'statuses: ' . implode(',', $statuses));
+        fclose($stall);
+    }
+
+    #[Test]
     public function a_call_the_server_never_answers_gets_an_error_answer(): void
     {
         $this->start(['SEMITEXA_MCP_HTTP_TIMEOUT' => '1']);
