@@ -1,0 +1,193 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Mcp\Application\Handler\PayloadHandler;
+
+use Psr\Container\ContainerInterface;
+use Semitexa\Auth\Context\AuthContextStore;
+use Semitexa\Core\Attribute\AsPayloadHandler;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Attribute\WorkerState;
+use Semitexa\Core\Container\SemitexaContainer;
+use Semitexa\Core\Contract\TypedHandlerInterface;
+use Semitexa\Core\Environment;
+use Semitexa\Core\Http\HttpStatus;
+use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Tenant\TenantContextAccess;
+use Semitexa\Core\Tenant\TenantContextStoreInterface;
+use Semitexa\Core\Tool\ToolDefinition;
+use Semitexa\Core\Tool\ToolRegistry;
+use Semitexa\Core\Tool\ToolTenantScope;
+use Semitexa\Mcp\Application\Payload\Request\McpEndpointPayload;
+use Semitexa\Mcp\Application\Service\Endpoint\CallerToolProvider;
+use Semitexa\Mcp\Application\Service\McpServer;
+use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
+
+/**
+ * POST /mcp: one JSON-RPC message in, its answer out.
+ *
+ * The server is built per request around the caller's own tool list, so
+ * nothing one caller may see is cached where another reads it.
+ */
+#[AsPayloadHandler(payload: McpEndpointPayload::class, resource: ResourceResponse::class)]
+final class McpEndpointHandler implements TypedHandlerInterface
+{
+    public const ENABLE = 'MCP_ENDPOINT';
+
+    /** One JSON-RPC message is small; a body past this is refused before it is decoded. */
+    public const MAX_BODY_BYTES = 1048576;
+
+    /** @var list<ToolDefinition>|null */
+    #[WorkerState('The #[AsTool] definitions on the mcp surface: the same for every caller, read once per worker.')]
+    private static ?array $surfaceTools = null;
+
+    #[WorkerState('The tenant scope holds the module registry it reads; caller-independent.')]
+    private static ?ToolTenantScope $scope = null;
+
+    #[InjectAsReadonly]
+    protected TenantContextStoreInterface $tenantContextStore;
+
+    #[InjectAsReadonly]
+    protected McpCallerResolverInterface $callers;
+
+    #[InjectAsReadonly]
+    protected ContainerInterface $container;
+
+    public function handle(McpEndpointPayload $payload, ResourceResponse $resource): ResourceResponse
+    {
+        if (!self::enabled()) {
+            return self::plain($resource, HttpStatus::NotFound->value, 'Not Found');
+        }
+
+        $caller = $this->callers->resolve(AuthContextStore::getResult());
+        if ($caller === null) {
+            return self::plain($resource, HttpStatus::Forbidden->value, 'This endpoint needs a machine credential with the mcp scope.');
+        }
+
+        $body = CurrentRequestStore::get()?->getContent() ?? '';
+        if (strlen($body) > self::MAX_BODY_BYTES) {
+            return self::plain($resource, 413, 'One JSON-RPC message is at most 1 MiB.');
+        }
+        $message = self::message($body);
+        if (is_int($message)) {
+            $text = $message === McpServer::PARSE_ERROR ? 'The body is not JSON.' : 'The body is one JSON-RPC message object.';
+
+            return self::json($resource, McpServer::error(null, $message, $text));
+        }
+        if (self::isResponse($message)) {
+            // The client answering a request of ours: accepted, nothing to say.
+            return $resource->setStatusCode(202)->setHeader('Cache-Control', 'no-store')->setContent('');
+        }
+
+        $container = $this->container;
+        $server = new McpServer([new CallerToolProvider(
+            caller: $caller,
+            surfaceTools: self::$surfaceTools ??= (new ToolRegistry())->forSurface(CallerToolProvider::SURFACE, includeOperatorOnly: true),
+            scope: self::$scope ??= new ToolTenantScope(),
+            instantiate: static function (string $class) use ($container): object {
+                if ($container instanceof SemitexaContainer) {
+                    $tool = $container->resolve($class);
+                    $container->injectInto($tool);
+
+                    return $tool;
+                }
+
+                return new $class();
+            },
+            requestTenantId: TenantContextAccess::tenantIdOrDefault($this->tenantContextStore->tryGet()),
+        )]);
+
+        $answer = $server->handle($message);
+        if ($answer === null) {
+            // A notification: accepted, nothing to say.
+            return $resource->setStatusCode(202)->setHeader('Cache-Control', 'no-store')->setContent('');
+        }
+
+        return self::json($resource, $answer);
+    }
+
+    /**
+     * The body as one JSON-RPC message, or the error code it earns: PARSE_ERROR
+     * when it is not JSON, INVALID_REQUEST when it is JSON but not a message
+     * object. Decoded once; whether the top level is an object is read off its
+     * first byte, since `{}` and `[]` decode alike. A member whose name is a
+     * number (PHP turns "1" into the key 1) is no JSON-RPC member and is
+     * dropped; an object left with none is not a message.
+     *
+     * @return array<string, mixed>|int
+     */
+    public static function message(string $body): array|int
+    {
+        try {
+            $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return McpServer::PARSE_ERROR;
+        }
+        // A batch (a list) is not part of Streamable HTTP since 2025-06-18.
+        if (!is_array($decoded) || !str_starts_with(ltrim($body, " \t\n\r"), '{')) {
+            return McpServer::INVALID_REQUEST;
+        }
+        $message = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $message[$key] = $value;
+            }
+        }
+
+        return $message === [] ? McpServer::INVALID_REQUEST : $message;
+    }
+
+    /**
+     * A well-formed JSON-RPC response: no method, a string or integer id (null
+     * only on an error the sender could not tie to a request), and exactly one
+     * of a result or an error object with an integer code and a string message.
+     * Anything else goes on to validation as a request.
+     *
+     * @param array<string, mixed> $message
+     */
+    public static function isResponse(array $message): bool
+    {
+        if (array_key_exists('method', $message)
+            || ($message['jsonrpc'] ?? null) !== '2.0'
+            || !array_key_exists('id', $message)
+            || array_key_exists('result', $message) === array_key_exists('error', $message)
+        ) {
+            return false;
+        }
+        $id = $message['id'];
+        if (array_key_exists('result', $message)) {
+            return is_string($id) || is_int($id);
+        }
+        $error = $message['error'];
+
+        return (is_string($id) || is_int($id) || $id === null)
+            && is_array($error)
+            && is_int($error['code'] ?? null)
+            && is_string($error['message'] ?? null);
+    }
+
+    public static function enabled(): bool
+    {
+        return in_array(strtolower((string) Environment::getEnvValue(self::ENABLE, 'off')), ['1', 'on', 'true', 'yes'], true);
+    }
+
+    /** @param array<string, mixed> $answer */
+    private static function json(ResourceResponse $resource, array $answer): ResourceResponse
+    {
+        return $resource
+            ->setHeader('Content-Type', 'application/json')
+            ->setHeader('Cache-Control', 'no-store')
+            ->setContent((string) json_encode($answer, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+    }
+
+    private static function plain(ResourceResponse $resource, int $status, string $text): ResourceResponse
+    {
+        return $resource
+            ->setStatusCode($status)
+            ->setHeader('Content-Type', 'text/plain; charset=utf-8')
+            ->setHeader('Cache-Control', 'no-store')
+            ->setContent($text);
+    }
+}

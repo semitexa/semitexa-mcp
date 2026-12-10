@@ -1,0 +1,88 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Mcp\Tests\Unit\Endpoint;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Mcp\Application\Handler\PayloadHandler\McpEndpointHandler;
+use Semitexa\Mcp\Application\Service\McpServer;
+
+/**
+ * What POST /mcp takes for the client's answer to a request of ours: it is
+ * accepted with 202, not dispatched as a request without a method.
+ */
+final class McpEndpointMessageShapeTest extends TestCase
+{
+    #[Test]
+    public function a_result_or_an_error_with_an_id_is_a_response(): void
+    {
+        self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'result' => []]));
+        self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 'a', 'error' => ['code' => -1, 'message' => 'no']]));
+        self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32700, 'message' => 'parse']]));
+    }
+
+    #[Test]
+    public function a_response_with_a_bad_id_or_error_is_not_accepted(): void
+    {
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => true, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1.5, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => null, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => 42]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => '1', 'message' => 'no']]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => 1]]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => [1], 'error' => ['code' => 1, 'message' => 'no']]));
+    }
+
+    #[Test]
+    public function a_request_a_notification_or_a_malformed_message_is_not(): void
+    {
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list']));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'result' => [], 'error' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['id' => 1, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse([]));
+    }
+
+    #[Test]
+    public function a_body_that_is_not_json_is_a_parse_error(): void
+    {
+        self::assertSame(McpServer::PARSE_ERROR, McpEndpointHandler::message('not json'));
+        self::assertSame(McpServer::PARSE_ERROR, McpEndpointHandler::message('{"jsonrpc":'));
+    }
+
+    #[Test]
+    public function json_that_is_not_one_message_object_is_an_invalid_request(): void
+    {
+        foreach (['{}', '[]', '5', 'null', '"x"', '[{"jsonrpc":"2.0","id":1,"method":"ping"}]', '{"0":{"jsonrpc":"2.0"}}', ' {"0":1}'] as $body) {
+            self::assertSame(McpServer::INVALID_REQUEST, McpEndpointHandler::message($body), $body);
+        }
+    }
+
+    #[Test]
+    public function an_object_with_a_property_name_php_objects_refuse_is_still_json(): void
+    {
+        // json_decode to objects throws on "\u0000x"; it is valid JSON all the same.
+        self::assertSame(["\0x" => 1], McpEndpointHandler::message('{"\u0000x":1}'));
+    }
+
+    #[Test]
+    public function a_message_object_comes_back_as_it_was_sent(): void
+    {
+        self::assertSame(
+            ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'],
+            McpEndpointHandler::message("\n  {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"),
+        );
+    }
+
+    #[Test]
+    public function a_member_named_by_a_number_is_dropped_not_refused(): void
+    {
+        self::assertSame(
+            ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'],
+            McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"ping","1":"x"}'),
+        );
+    }
+}
