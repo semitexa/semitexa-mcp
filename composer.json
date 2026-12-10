@@ -1,12 +1,11 @@
 {
     "name": "semitexa/mcp",
-    "description": "Semitexa MCP - a Model Context Protocol server that lets coding agents build and check Semitexa apps",
+    "description": "Semitexa MCP - the Model Context Protocol server, its stdio transport and the provider contracts",
     "type": "semitexa-module",
     "license": "MIT",
     "require": {
         "php": "^8.4",
-        "semitexa/core": "*",
-        "semitexa/dev": ">=2026.11.07.0502 || dev-master"
+        "semitexa/core": "*"
     },
     "autoload": {
         "psr-4": {
@@ -19,11 +18,6 @@
         }
     },
     "extra": {
-        "semitexa": {
-            "floors": {
-                "semitexa/dev": "2026.11.07.0502"
-            }
-        },
         "semitexa-module": {
             "extends": null
         }
