@@ -70,18 +70,12 @@ final class McpEndpointHandler implements TypedHandlerInterface
         if (strlen($body) > self::MAX_BODY_BYTES) {
             return self::plain($resource, 413, 'One JSON-RPC message is at most 1 MiB.');
         }
-        try {
-            // Decoded to objects first: `{}` and `[]` are both [] as arrays.
-            $decoded = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
-            return self::json($resource, McpServer::error(null, McpServer::PARSE_ERROR, 'The body is not JSON.'));
+        $message = self::message($body);
+        if (is_int($message)) {
+            $text = $message === McpServer::PARSE_ERROR ? 'The body is not JSON.' : 'The body is one JSON-RPC message object.';
+
+            return self::json($resource, McpServer::error(null, $message, $text));
         }
-        if (!$decoded instanceof \stdClass) {
-            // A batch (a list) is not part of Streamable HTTP since 2025-06-18.
-            return self::json($resource, McpServer::error(null, McpServer::INVALID_REQUEST, 'The body is one JSON-RPC message object.'));
-        }
-        /** @var array<string, mixed> $message */
-        $message = json_decode($body, true);
         if (self::isResponse($message)) {
             // The client answering a request of ours: accepted, nothing to say.
             return $resource->setStatusCode(202)->setHeader('Cache-Control', 'no-store')->setContent('');
@@ -112,6 +106,37 @@ final class McpEndpointHandler implements TypedHandlerInterface
         }
 
         return self::json($resource, $answer);
+    }
+
+    /**
+     * The body as one JSON-RPC message, or the error code it earns: PARSE_ERROR
+     * when it is not JSON, INVALID_REQUEST when it is JSON but not a message
+     * object. Decoded once; whether the top level is an object is read off its
+     * first byte, since `{}` and `[]` decode alike. An object whose keys are
+     * numbers cannot be a message (it has no `jsonrpc`).
+     *
+     * @return array<string, mixed>|int
+     */
+    public static function message(string $body): array|int
+    {
+        try {
+            $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return McpServer::PARSE_ERROR;
+        }
+        // A batch (a list) is not part of Streamable HTTP since 2025-06-18.
+        if (!is_array($decoded) || !str_starts_with(ltrim($body, " \t\n\r"), '{')) {
+            return McpServer::INVALID_REQUEST;
+        }
+        $message = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                return McpServer::INVALID_REQUEST;
+            }
+            $message[$key] = $value;
+        }
+
+        return $message === [] ? McpServer::INVALID_REQUEST : $message;
     }
 
     /**
