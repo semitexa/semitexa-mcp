@@ -70,10 +70,21 @@ final class McpEndpointHandler implements TypedHandlerInterface
         if (strlen($body) > self::MAX_BODY_BYTES) {
             return self::plain($resource, 413, 'One JSON-RPC message is at most 1 MiB.');
         }
-        $message = json_decode($body, true);
-        if (!is_array($message) || array_is_list($message)) {
+        try {
+            // Decoded to objects first: `{}` and `[]` are both [] as arrays.
+            $decoded = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return self::json($resource, McpServer::error(null, McpServer::PARSE_ERROR, 'The body is not JSON.'));
+        }
+        if (!$decoded instanceof \stdClass) {
             // A batch (a list) is not part of Streamable HTTP since 2025-06-18.
-            return self::json($resource, McpServer::error(null, McpServer::PARSE_ERROR, 'The body is one JSON-RPC message object.'));
+            return self::json($resource, McpServer::error(null, McpServer::INVALID_REQUEST, 'The body is one JSON-RPC message object.'));
+        }
+        /** @var array<string, mixed> $message */
+        $message = json_decode($body, true);
+        if (self::isResponse($message)) {
+            // The client answering a request of ours: accepted, nothing to say.
+            return $resource->setStatusCode(202)->setHeader('Cache-Control', 'no-store')->setContent('');
         }
 
         $container = $this->container;
@@ -96,11 +107,24 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
         $answer = $server->handle($message);
         if ($answer === null) {
-            // A notification or a response: accepted, nothing to say.
+            // A notification: accepted, nothing to say.
             return $resource->setStatusCode(202)->setHeader('Cache-Control', 'no-store')->setContent('');
         }
 
         return self::json($resource, $answer);
+    }
+
+    /**
+     * A JSON-RPC response: an id, exactly one of result and error, no method.
+     *
+     * @param array<string, mixed> $message
+     */
+    public static function isResponse(array $message): bool
+    {
+        return !array_key_exists('method', $message)
+            && (($message['jsonrpc'] ?? null) === '2.0')
+            && array_key_exists('id', $message)
+            && (array_key_exists('result', $message) xor array_key_exists('error', $message));
     }
 
     public static function enabled(): bool
