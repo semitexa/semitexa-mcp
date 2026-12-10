@@ -12,12 +12,11 @@ use Semitexa\Core\Attribute\Capability;
  */
 #[Capability(
     id: 'mcp.server',
-    summary: 'A Model Context Protocol server through which a coding agent (Claude Code, Cursor, Claude Desktop) learns the project, generates code the framework expects and checks what it changed.',
-    useWhen: 'An AI agent builds or changes this Semitexa project and should use the framework\'s own tools and checks rather than guessing its conventions.',
-    avoidWhen: 'Nobody works on the project through an agent, or outside dev: its tools change the project.',
+    summary: 'The Model Context Protocol server: the protocol, a stdio transport, and providers (#[AsMcpProvider]) through which installed packages offer tools, resources and prompts.',
+    useWhen: 'A package or an app serves tools, resources or prompts to MCP clients.',
+    avoidWhen: 'A coding agent builds this project: that server, with the framework\'s tools and checks, is semitexa/mcp-dev.',
     replaces: [
-        'a hand-written MCP server wrapping bin/semitexa commands',
-        'pasting framework conventions into every agent session',
+        'a hand-written JSON-RPC loop for MCP',
     ],
 )]
 final class Capabilities
