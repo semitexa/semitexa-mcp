@@ -21,9 +21,11 @@ final readonly class McpTool
         public bool $readOnly = false,
         public bool $destructive = false,
         public bool $idempotent = false,
+        /** Whether the tool reaches beyond the project (a tool declared with #[AsTool] says so). */
+        public bool $openWorld = false,
     ) {
-        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $name) !== 1) {
-            throw new \InvalidArgumentException("An MCP tool name is 1-64 letters, digits, _ or -: \"{$name}\".");
+        if (preg_match('/^[A-Za-z0-9_.-]{1,64}$/', $name) !== 1) {
+            throw new \InvalidArgumentException("An MCP tool name is 1-64 letters, digits, _, - or .: \"{$name}\".");
         }
     }
 
@@ -53,8 +55,7 @@ final readonly class McpTool
                 'readOnlyHint' => $this->readOnly,
                 'destructiveHint' => $this->destructive,
                 'idempotentHint' => $this->idempotent,
-                // The project, not the world: no tool reaches beyond it.
-                'openWorldHint' => false,
+                'openWorldHint' => $this->openWorld,
             ],
         ], static fn (mixed $v): bool => $v !== null);
     }

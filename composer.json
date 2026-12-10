@@ -5,7 +5,10 @@
     "license": "MIT",
     "require": {
         "php": "^8.4",
-        "semitexa/core": "*"
+        "semitexa/core": "*",
+        "semitexa/api": ">=2026.10.20.0340 || dev-master",
+        "semitexa/auth": "*",
+        "semitexa/authorization": "*"
     },
     "autoload": {
         "psr-4": {
@@ -20,6 +23,12 @@
     "extra": {
         "semitexa-module": {
             "extends": null
+        },
+        "semitexa": {
+            "floors": {
+                "semitexa/core": "next",
+                "semitexa/api": "2026.10.20.0340"
+            }
         }
     },
     "keywords": [
