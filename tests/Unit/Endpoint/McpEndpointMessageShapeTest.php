@@ -76,4 +76,13 @@ final class McpEndpointMessageShapeTest extends TestCase
             McpEndpointHandler::message("\n  {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"),
         );
     }
+
+    #[Test]
+    public function a_member_named_by_a_number_is_dropped_not_refused(): void
+    {
+        self::assertSame(
+            ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'ping'],
+            McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"ping","1":"x"}'),
+        );
+    }
 }

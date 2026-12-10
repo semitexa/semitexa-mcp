@@ -112,8 +112,9 @@ final class McpEndpointHandler implements TypedHandlerInterface
      * The body as one JSON-RPC message, or the error code it earns: PARSE_ERROR
      * when it is not JSON, INVALID_REQUEST when it is JSON but not a message
      * object. Decoded once; whether the top level is an object is read off its
-     * first byte, since `{}` and `[]` decode alike. An object whose keys are
-     * numbers cannot be a message (it has no `jsonrpc`).
+     * first byte, since `{}` and `[]` decode alike. A member whose name is a
+     * number (PHP turns "1" into the key 1) is no JSON-RPC member and is
+     * dropped; an object left with none is not a message.
      *
      * @return array<string, mixed>|int
      */
@@ -130,10 +131,9 @@ final class McpEndpointHandler implements TypedHandlerInterface
         }
         $message = [];
         foreach ($decoded as $key => $value) {
-            if (!is_string($key)) {
-                return McpServer::INVALID_REQUEST;
+            if (is_string($key)) {
+                $message[$key] = $value;
             }
-            $message[$key] = $value;
         }
 
         return $message === [] ? McpServer::INVALID_REQUEST : $message;
