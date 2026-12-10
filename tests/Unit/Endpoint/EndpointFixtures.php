@@ -51,3 +51,22 @@ final class EndpointWebTool implements ToolInterface
         return ToolResult::text('web');
     }
 }
+
+#[AsTool(name: 'shop-broken', summary: 'Fails inside.', surfaces: ['mcp'])]
+final class EndpointBrokenTool implements ToolInterface
+{
+    public function call(array $arguments, ToolCall $call): ToolResult
+    {
+        throw new \RuntimeException('SQLSTATE[42S02]: Table shop_secret.orders does not exist');
+    }
+}
+
+/** Longer than the 64 characters an MCP tool name may have. */
+#[AsTool(name: 'a-tool-whose-name-is-far-too-long-for-mcp-to-accept-as-a-name-at-all', summary: 'Too long.', surfaces: ['mcp'])]
+final class EndpointLongNameTool implements ToolInterface
+{
+    public function call(array $arguments, ToolCall $call): ToolResult
+    {
+        return ToolResult::text('long');
+    }
+}

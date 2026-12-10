@@ -8,12 +8,16 @@ use Psr\Container\ContainerInterface;
 use Semitexa\Auth\Context\AuthContextStore;
 use Semitexa\Core\Attribute\AsPayloadHandler;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Attribute\WorkerState;
 use Semitexa\Core\Container\SemitexaContainer;
 use Semitexa\Core\Contract\TypedHandlerInterface;
 use Semitexa\Core\Environment;
 use Semitexa\Core\Http\HttpStatus;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Tenant\TenantContextAccess;
+use Semitexa\Core\Tenant\TenantContextStoreInterface;
+use Semitexa\Core\Tool\ToolDefinition;
 use Semitexa\Core\Tool\ToolRegistry;
 use Semitexa\Core\Tool\ToolTenantScope;
 use Semitexa\Mcp\Application\Payload\Request\McpEndpointPayload;
@@ -31,6 +35,19 @@ use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
 final class McpEndpointHandler implements TypedHandlerInterface
 {
     public const ENABLE = 'MCP_ENDPOINT';
+
+    /** One JSON-RPC message is small; a body past this is refused before it is decoded. */
+    public const MAX_BODY_BYTES = 1048576;
+
+    /** @var list<ToolDefinition>|null */
+    #[WorkerState('The #[AsTool] definitions on the mcp surface: the same for every caller, read once per worker.')]
+    private static ?array $surfaceTools = null;
+
+    #[WorkerState('The tenant scope holds the module registry it reads; caller-independent.')]
+    private static ?ToolTenantScope $scope = null;
+
+    #[InjectAsReadonly]
+    protected TenantContextStoreInterface $tenantContextStore;
 
     #[InjectAsReadonly]
     protected McpCallerResolverInterface $callers;
@@ -50,6 +67,9 @@ final class McpEndpointHandler implements TypedHandlerInterface
         }
 
         $body = CurrentRequestStore::get()?->getContent() ?? '';
+        if (strlen($body) > self::MAX_BODY_BYTES) {
+            return self::plain($resource, 413, 'One JSON-RPC message is at most 1 MiB.');
+        }
         $message = json_decode($body, true);
         if (!is_array($message) || array_is_list($message)) {
             // A batch (a list) is not part of Streamable HTTP since 2025-06-18.
@@ -59,8 +79,8 @@ final class McpEndpointHandler implements TypedHandlerInterface
         $container = $this->container;
         $server = new McpServer([new CallerToolProvider(
             caller: $caller,
-            surfaceTools: (new ToolRegistry())->forSurface(CallerToolProvider::SURFACE, includeOperatorOnly: true),
-            scope: new ToolTenantScope(),
+            surfaceTools: self::$surfaceTools ??= (new ToolRegistry())->forSurface(CallerToolProvider::SURFACE, includeOperatorOnly: true),
+            scope: self::$scope ??= new ToolTenantScope(),
             instantiate: static function (string $class) use ($container): object {
                 if ($container instanceof SemitexaContainer) {
                     $tool = $container->resolve($class);
@@ -71,6 +91,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
                 return new $class();
             },
+            requestTenantId: TenantContextAccess::tenantIdOrDefault($this->tenantContextStore->tryGet()),
         )]);
 
         $answer = $server->handle($message);

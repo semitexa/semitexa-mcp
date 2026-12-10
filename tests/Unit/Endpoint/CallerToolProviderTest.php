@@ -26,15 +26,19 @@ final class CallerToolProviderTest extends TestCase
         EndpointNotesTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointOperatorTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointWebTool::class => ['name' => 'Notes', 'packaged' => true],
+        EndpointBrokenTool::class => ['name' => 'Notes', 'packaged' => true],
+        EndpointLongNameTool::class => ['name' => 'Notes', 'packaged' => true],
     ];
 
-    private function server(?string $tenant): McpServer
+    /** @param list<class-string> $extra */
+    private function server(?string $tenant, array $extra = []): McpServer
     {
         $tools = (new ToolRegistry())->fromClasses([
             EndpointShopTool::class,
             EndpointNotesTool::class,
             EndpointOperatorTool::class,
             EndpointWebTool::class,
+            ...$extra,
         ]);
 
         return new McpServer([new CallerToolProvider(
@@ -45,6 +49,7 @@ final class CallerToolProviderTest extends TestCase
                 tenantsOf: static fn (string $module): array => $module === 'Shop' ? ['a'] : [],
             ),
             instantiate: static fn (string $class): object => new $class(),
+            requestTenantId: $tenant ?? 'default',
         )]);
     }
 
@@ -75,6 +80,7 @@ final class CallerToolProviderTest extends TestCase
     private static function dig(mixed $value, string ...$keys): mixed
     {
         foreach ($keys as $key) {
+            $key = ctype_digit($key) ? (int) $key : $key;
             if (!is_array($value) || !array_key_exists($key, $value)) {
                 return null;
             }
@@ -118,5 +124,23 @@ final class CallerToolProviderTest extends TestCase
             $answer = self::call($this->server($tenant), $name);
             self::assertSame(McpServer::INVALID_PARAMS, self::dig($answer, 'error', 'code'), "$name for " . ($tenant ?? 'the operator'));
         }
+    }
+
+    #[Test]
+    public function a_failing_tool_tells_the_caller_a_reference_never_the_exception(): void
+    {
+        $answer = self::call($this->server('a', [EndpointBrokenTool::class]), 'shop-broken');
+        $text = self::dig($answer, 'result', 'content', '0', 'text');
+
+        self::assertTrue(self::dig($answer, 'result', 'isError'));
+        self::assertIsString($text);
+        self::assertMatchesRegularExpression('/^"shop-broken" failed \(ref [0-9a-f]{12}\)\.$/', $text);
+        self::assertStringNotContainsString('SQLSTATE', $text);
+    }
+
+    #[Test]
+    public function one_tool_mcp_cannot_name_leaves_the_others_listed(): void
+    {
+        self::assertSame(['server-restart', 'shared-notes', 'shop-orders'], self::listed($this->server(null, [EndpointLongNameTool::class])));
     }
 }

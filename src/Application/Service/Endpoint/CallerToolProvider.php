@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Mcp\Application\Service\Endpoint;
 
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Tool\ToolCall;
 use Semitexa\Core\Tool\ToolDefinition;
 use Semitexa\Core\Tool\ToolInterface;
@@ -23,6 +24,13 @@ use Semitexa\Mcp\Domain\Model\McpToolResult;
  *
  * A call is looked up in the same filtered list, so a tool the caller cannot
  * see cannot be called by guessing its name.
+ *
+ * A tool runs in the request's tenant: ToolCall::$tenantId is the tenant the
+ * request resolved to, the same one its injected tenant-aware stores use. A
+ * tenant credential only authenticates on its own tenant (semitexa/api), so
+ * there the two are one; the operator credential, valid everywhere, acts on
+ * the tenant whose host it called. Being the operator changes what is
+ * listed, never whose data a call touches.
  */
 final class CallerToolProvider implements McpToolProviderInterface
 {
@@ -41,24 +49,33 @@ final class CallerToolProvider implements McpToolProviderInterface
         private readonly array $surfaceTools,
         private readonly ToolTenantScope $scope,
         private readonly \Closure $instantiate,
+        /** The tenant the request resolved to: the one every call runs in. */
+        private readonly string $requestTenantId,
     ) {}
 
     /** @return list<McpTool> */
     public function tools(): array
     {
-        return array_values(array_map(
-            static fn (ToolDefinition $tool): McpTool => new McpTool(
-                name: $tool->mcpName(),
-                description: $tool->description(),
-                inputSchema: $tool->inputSchema,
-                title: $tool->title,
-                readOnly: $tool->readOnly,
-                destructive: $tool->destructive,
-                idempotent: $tool->idempotent,
-                openWorld: $tool->openWorld,
-            ),
-            $this->visible(),
-        ));
+        $listed = [];
+        foreach ($this->visible() as $tool) {
+            try {
+                $listed[] = new McpTool(
+                    name: $tool->mcpName(),
+                    description: $tool->description(),
+                    inputSchema: $tool->inputSchema,
+                    title: $tool->title,
+                    readOnly: $tool->readOnly,
+                    destructive: $tool->destructive,
+                    idempotent: $tool->idempotent,
+                    openWorld: $tool->openWorld,
+                );
+            } catch (\InvalidArgumentException $e) {
+                // One tool MCP cannot name must not empty everyone's list.
+                StaticLoggerBridge::warning('mcp', 'A tool is left out of POST /mcp: ' . $e->getMessage(), ['class' => $tool->class]);
+            }
+        }
+
+        return $listed;
     }
 
     /** @param array<string, mixed> $arguments */
@@ -69,16 +86,29 @@ final class CallerToolProvider implements McpToolProviderInterface
             return McpToolResult::error(sprintf('No tool "%s".', $name));
         }
 
-        $instance = ($this->instantiate)($tool->class);
-        if (!$instance instanceof ToolInterface) {
-            return McpToolResult::error(sprintf('"%s" cannot be called here.', $name));
-        }
+        try {
+            $instance = ($this->instantiate)($tool->class);
+            if (!$instance instanceof ToolInterface) {
+                return McpToolResult::error(sprintf('"%s" cannot be called here.', $name));
+            }
+            $result = $instance->call($arguments, new ToolCall(
+                surface: self::SURFACE,
+                actorId: $this->caller->id,
+                tenantId: $this->requestTenantId,
+            ));
+        } catch (\Throwable $e) {
+            // The text of an exception (SQL, paths, class names) is not the
+            // caller's to read; the log keeps it under a reference.
+            $ref = bin2hex(random_bytes(6));
+            StaticLoggerBridge::error('mcp', sprintf('Tool "%s" failed on POST /mcp: %s', $name, $e->getMessage()), [
+                'ref' => $ref,
+                'actor' => $this->caller->id,
+                'tenant' => $this->requestTenantId,
+                'exception' => $e::class,
+            ]);
 
-        $result = $instance->call($arguments, new ToolCall(
-            surface: self::SURFACE,
-            actorId: $this->caller->id,
-            tenantId: $this->caller->tenantId,
-        ));
+            return McpToolResult::error(sprintf('"%s" failed (ref %s).', $name, $ref));
+        }
         if ($result->isError) {
             return McpToolResult::error($result->text);
         }
