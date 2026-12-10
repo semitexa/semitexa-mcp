@@ -115,16 +115,32 @@ final class McpEndpointHandler implements TypedHandlerInterface
     }
 
     /**
-     * A JSON-RPC response: an id, exactly one of result and error, no method.
+     * A well-formed JSON-RPC response: no method, a string or integer id (null
+     * only on an error the sender could not tie to a request), and exactly one
+     * of a result or an error object with an integer code and a string message.
+     * Anything else goes on to validation as a request.
      *
      * @param array<string, mixed> $message
      */
     public static function isResponse(array $message): bool
     {
-        return !array_key_exists('method', $message)
-            && (($message['jsonrpc'] ?? null) === '2.0')
-            && array_key_exists('id', $message)
-            && (array_key_exists('result', $message) xor array_key_exists('error', $message));
+        if (array_key_exists('method', $message)
+            || ($message['jsonrpc'] ?? null) !== '2.0'
+            || !array_key_exists('id', $message)
+            || array_key_exists('result', $message) === array_key_exists('error', $message)
+        ) {
+            return false;
+        }
+        $id = $message['id'];
+        if (array_key_exists('result', $message)) {
+            return is_string($id) || is_int($id);
+        }
+        $error = $message['error'];
+
+        return (is_string($id) || is_int($id) || $id === null)
+            && is_array($error)
+            && is_int($error['code'] ?? null)
+            && is_string($error['message'] ?? null);
     }
 
     public static function enabled(): bool

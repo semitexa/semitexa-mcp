@@ -19,6 +19,19 @@ final class McpEndpointMessageShapeTest extends TestCase
     {
         self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'result' => []]));
         self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 'a', 'error' => ['code' => -1, 'message' => 'no']]));
+        self::assertTrue(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32700, 'message' => 'parse']]));
+    }
+
+    #[Test]
+    public function a_response_with_a_bad_id_or_error_is_not_accepted(): void
+    {
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => true, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1.5, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => null, 'result' => []]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => 42]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => '1', 'message' => 'no']]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => 1]]));
+        self::assertFalse(McpEndpointHandler::isResponse(['jsonrpc' => '2.0', 'id' => [1], 'error' => ['code' => 1, 'message' => 'no']]));
     }
 
     #[Test]
