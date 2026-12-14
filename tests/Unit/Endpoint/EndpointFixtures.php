@@ -61,6 +61,15 @@ final class EndpointBrokenTool implements ToolInterface
     }
 }
 
+#[AsTool(name: 'shop-check', summary: 'A check that does not pass.', surfaces: ['mcp'])]
+final class EndpointFailingCheckTool implements ToolInterface
+{
+    public function call(array $arguments, ToolCall $call): ToolResult
+    {
+        return new ToolResult('2 files fail the check.', true, ($arguments['empty'] ?? false) === true ? [] : ['failing' => ['src/A.php', 'src/B.php']]);
+    }
+}
+
 /** Longer than the 64 characters an MCP tool name may have. */
 #[AsTool(name: 'a-tool-whose-name-is-far-too-long-for-mcp-to-accept-as-a-name-at-all', summary: 'Too long.', surfaces: ['mcp'])]
 final class EndpointLongNameTool implements ToolInterface
