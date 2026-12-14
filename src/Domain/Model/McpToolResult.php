@@ -46,7 +46,11 @@ final readonly class McpToolResult
     public function toArray(): array
     {
         $result = ['content' => $this->content, 'isError' => $this->isError];
-        if (is_array($this->structured) && !array_is_list($this->structured)) {
+        // An empty array is the empty object core's ToolResult means by it,
+        // not "none": sent as {} (a list would be dropped, null is omitted).
+        if ($this->structured === []) {
+            $result['structuredContent'] = new \stdClass();
+        } elseif (is_array($this->structured) && !array_is_list($this->structured)) {
             $result['structuredContent'] = $this->structured;
         }
 

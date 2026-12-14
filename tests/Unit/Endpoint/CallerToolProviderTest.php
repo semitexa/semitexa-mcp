@@ -150,6 +150,16 @@ final class CallerToolProviderTest extends TestCase
         self::assertSame(['failing' => ['src/A.php', 'src/B.php']], self::dig($answer, 'result', 'structuredContent'));
     }
 
+    /** CodeRabbit on #12: an empty structured value is an empty object, not "none". */
+    #[Test]
+    public function an_empty_structured_failure_is_sent_as_an_empty_object(): void
+    {
+        $answer = self::call($this->server('a', [EndpointFailingCheckTool::class]), 'shop-check', ['empty' => true]);
+
+        self::assertTrue(self::dig($answer, 'result', 'isError'));
+        self::assertSame('{}', json_encode(self::dig($answer, 'result', 'structuredContent')));
+    }
+
     #[Test]
     public function one_tool_mcp_cannot_name_leaves_the_others_listed(): void
     {

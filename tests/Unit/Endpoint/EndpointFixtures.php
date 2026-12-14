@@ -66,7 +66,7 @@ final class EndpointFailingCheckTool implements ToolInterface
 {
     public function call(array $arguments, ToolCall $call): ToolResult
     {
-        return new ToolResult('2 files fail the check.', true, ['failing' => ['src/A.php', 'src/B.php']]);
+        return new ToolResult('2 files fail the check.', true, ($arguments['empty'] ?? false) === true ? [] : ['failing' => ['src/A.php', 'src/B.php']]);
     }
 }
 
