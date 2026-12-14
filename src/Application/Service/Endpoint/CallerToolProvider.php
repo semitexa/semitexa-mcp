@@ -110,7 +110,7 @@ final class CallerToolProvider implements McpToolProviderInterface
             return McpToolResult::error(sprintf('"%s" failed (ref %s).', $name, $ref));
         }
         if ($result->isError) {
-            return McpToolResult::error($result->text);
+            return McpToolResult::error($result->text, structured: $result->structured);
         }
 
         return $result->structured !== null ? McpToolResult::json($result->structured) : McpToolResult::text($result->text);

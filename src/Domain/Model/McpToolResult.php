@@ -30,11 +30,16 @@ final readonly class McpToolResult
         return new self([['type' => 'text', 'text' => self::encode($value)]], false, $value);
     }
 
-    public static function error(string $message, mixed $detail = null): self
+    /**
+     * $structured is kept as structuredContent on the failure too, which MCP
+     * allows: a check that did not pass (a list of failing files) is read by
+     * the agent as data, not squeezed into the text.
+     */
+    public static function error(string $message, mixed $detail = null, mixed $structured = null): self
     {
         $text = $detail === null ? $message : $message . "\n" . self::encode($detail);
 
-        return new self([['type' => 'text', 'text' => $text]], true);
+        return new self([['type' => 'text', 'text' => $text]], true, $structured);
     }
 
     /** @return array<string, mixed> */

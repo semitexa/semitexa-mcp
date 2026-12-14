@@ -27,6 +27,7 @@ final class CallerToolProviderTest extends TestCase
         EndpointOperatorTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointWebTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointBrokenTool::class => ['name' => 'Notes', 'packaged' => true],
+        EndpointFailingCheckTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointLongNameTool::class => ['name' => 'Notes', 'packaged' => true],
     ];
 
@@ -136,6 +137,17 @@ final class CallerToolProviderTest extends TestCase
         self::assertIsString($text);
         self::assertMatchesRegularExpression('/^"shop-broken" failed \(ref [0-9a-f]{12}\)\.$/', $text);
         self::assertStringNotContainsString('SQLSTATE', $text);
+    }
+
+    /** A tool's failure kept its text and lost its data: Cloud's failing files had to be read out of prose. */
+    #[Test]
+    public function a_tool_that_reports_a_failure_keeps_its_structured_content(): void
+    {
+        $answer = self::call($this->server('a', [EndpointFailingCheckTool::class]), 'shop-check');
+
+        self::assertTrue(self::dig($answer, 'result', 'isError'));
+        self::assertSame('2 files fail the check.', self::dig($answer, 'result', 'content', '0', 'text'));
+        self::assertSame(['failing' => ['src/A.php', 'src/B.php']], self::dig($answer, 'result', 'structuredContent'));
     }
 
     #[Test]
