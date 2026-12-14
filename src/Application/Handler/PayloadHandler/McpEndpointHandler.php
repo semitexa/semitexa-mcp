@@ -179,7 +179,24 @@ final class McpEndpointHandler implements TypedHandlerInterface
         return $resource
             ->setHeader('Content-Type', 'application/json')
             ->setHeader('Cache-Control', 'no-store')
-            ->setContent((string) json_encode($answer, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            ->setContent(self::encode($answer));
+    }
+
+    /**
+     * The answer as JSON, never an empty body: bytes that are not UTF-8 (a
+     * tool's file name) are substituted, and an answer that still cannot be
+     * encoded becomes an internal error for its id.
+     *
+     * @param array<string, mixed> $answer
+     */
+    public static function encode(array $answer): string
+    {
+        $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+        $json = json_encode($answer, $flags);
+
+        return $json !== false
+            ? $json
+            : (string) json_encode(McpServer::error($answer['id'] ?? null, McpServer::INTERNAL_ERROR, 'The answer could not be encoded as JSON.'), $flags);
     }
 
     private static function plain(ResourceResponse $resource, int $status, string $text): ResourceResponse

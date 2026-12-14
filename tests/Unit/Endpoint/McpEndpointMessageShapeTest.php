@@ -85,4 +85,33 @@ final class McpEndpointMessageShapeTest extends TestCase
             McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"ping","1":"x"}'),
         );
     }
+
+    /** CodeRabbit on #12: a failure's data with a non-UTF-8 file name emptied the body. */
+    #[Test]
+    public function an_answer_with_bytes_that_are_not_utf8_is_still_json(): void
+    {
+        $answer = ['jsonrpc' => '2.0', 'id' => 3, 'result' => ['isError' => true, 'structuredContent' => ['failing' => ["src/\xFF.php"]]]];
+
+        $decoded = json_decode(McpEndpointHandler::encode($answer), true);
+
+        self::assertIsArray($decoded);
+        self::assertSame(3, $decoded['id'] ?? null);
+        $result = $decoded['result'] ?? null;
+        self::assertIsArray($result);
+        $structured = $result['structuredContent'] ?? null;
+        self::assertIsArray($structured);
+        self::assertSame(["src/\u{FFFD}.php"], $structured['failing'] ?? null);
+    }
+
+    #[Test]
+    public function an_answer_that_cannot_be_encoded_is_an_internal_error_for_its_id(): void
+    {
+        $decoded = json_decode(McpEndpointHandler::encode(['jsonrpc' => '2.0', 'id' => 4, 'result' => ['n' => NAN]]), true);
+
+        self::assertIsArray($decoded);
+        self::assertSame(4, $decoded['id'] ?? null);
+        $error = $decoded['error'] ?? null;
+        self::assertIsArray($error);
+        self::assertSame(-32603, $error['code'] ?? null);
+    }
 }

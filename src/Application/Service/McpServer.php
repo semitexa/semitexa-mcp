@@ -29,6 +29,7 @@ final class McpServer
     public const INVALID_REQUEST = -32600;
     public const METHOD_NOT_FOUND = -32601;
     public const INVALID_PARAMS = -32602;
+    public const INTERNAL_ERROR = -32603;
     public const RESOURCE_NOT_FOUND = -32002;
 
     /** @var array<string, array{tool: McpTool, provider: McpToolProviderInterface}>|null name => owner, built on first use */
