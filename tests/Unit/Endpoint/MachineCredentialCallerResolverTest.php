@@ -42,6 +42,24 @@ final class MachineCredentialCallerResolverTest extends TestCase
         self::assertTrue($caller->isOperator());
     }
 
+    /** A personal access token is its account on its one site, never the operator. */
+    #[Test]
+    public function a_personal_token_is_its_account_and_one_bound_to_no_site_is_refused(): void
+    {
+        $resolver = new MachineCredentialCallerResolver();
+        $owned = static fn (?string $tenant): AuthResult => AuthResult::successAsService(new MachinePrincipal(
+            new MachineCredential(id: 'cred-2', clientName: 'claude', secretHash: 'x', scopes: ['mcp'], tenantId: $tenant, ownerUserId: 'alice'),
+        ));
+
+        $caller = $resolver->resolve($owned('a'));
+        self::assertNotNull($caller);
+        self::assertSame(['cred-2', 'a', 'alice', 'alice'], [$caller->id, $caller->tenantId, $caller->ownerId, $caller->actorId()]);
+        self::assertFalse($caller->isOperator());
+
+        self::assertNull($resolver->resolve($owned(null)), 'a personal token bound to no site would read as the operator');
+        self::assertNull($resolver->resolve($owned('')));
+    }
+
     #[Test]
     public function no_scope_no_authentication_a_failure_or_a_user_is_refused(): void
     {

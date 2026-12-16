@@ -35,6 +35,14 @@ final class MachineCredentialCallerResolver implements McpCallerResolverInterfac
             return null;
         }
 
-        return new McpCaller($principal->getId(), $principal->credential->getTenantId());
+        $owner = $principal->actingAccountId();
+        $tenant = $principal->credential->getTenantId();
+        // A personal access token works on one site; one bound to none would read as the
+        // operator, who sees every tool. api refuses to authenticate it too; this holds alone.
+        if ($owner !== null && ($tenant === null || $tenant === '')) {
+            return null;
+        }
+
+        return new McpCaller($principal->getId(), $tenant, $owner);
     }
 }

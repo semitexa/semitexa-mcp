@@ -29,10 +29,11 @@ final class CallerToolProviderTest extends TestCase
         EndpointBrokenTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointFailingCheckTool::class => ['name' => 'Notes', 'packaged' => true],
         EndpointLongNameTool::class => ['name' => 'Notes', 'packaged' => true],
+        EndpointMemberTool::class => ['name' => 'Notes', 'packaged' => true],
     ];
 
     /** @param list<class-string> $extra */
-    private function server(?string $tenant, array $extra = []): McpServer
+    private function server(?string $tenant, array $extra = [], ?string $owner = null): McpServer
     {
         $tools = (new ToolRegistry())->fromClasses([
             EndpointShopTool::class,
@@ -43,7 +44,7 @@ final class CallerToolProviderTest extends TestCase
         ]);
 
         return new McpServer([new CallerToolProvider(
-            caller: new McpCaller('cred-1', $tenant),
+            caller: new McpCaller('cred-1', $tenant, $owner),
             surfaceTools: $tools,
             scope: new ToolTenantScope(
                 moduleOf: static fn (string $class): ?array => self::MODULE_OF[$class] ?? null,
@@ -164,5 +165,22 @@ final class CallerToolProviderTest extends TestCase
     public function one_tool_mcp_cannot_name_leaves_the_others_listed(): void
     {
         self::assertSame(['server-restart', 'shared-notes', 'shop-orders'], self::listed($this->server(null, [EndpointLongNameTool::class])));
+    }
+
+    /**
+     * A personal access token is its account: only what a site's members may use, every call
+     * recorded as the account's, and a staff tool cannot be called by guessing its name (Fable, api#48).
+     */
+    #[Test]
+    public function a_personal_token_sees_only_member_tools_and_acts_as_its_account(): void
+    {
+        $server = $this->server('a', [EndpointMemberTool::class], owner: 'alice');
+
+        self::assertSame(['my-notes'], self::listed($server));
+        self::assertSame('alice|a', self::dig(self::call($server, 'my-notes'), 'result', 'content', '0', 'text'));
+        self::assertSame(McpServer::INVALID_PARAMS, self::dig(self::call($server, 'shop-orders'), 'error', 'code'), 'a staff tool is no tool for it');
+
+        // A service credential of the same site still sees the staff tools.
+        self::assertContains('shop-orders', self::listed($this->server('a', [EndpointMemberTool::class])));
     }
 }
