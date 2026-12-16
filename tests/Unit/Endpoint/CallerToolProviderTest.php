@@ -181,6 +181,6 @@ final class CallerToolProviderTest extends TestCase
         self::assertSame(McpServer::INVALID_PARAMS, self::dig(self::call($server, 'shop-orders'), 'error', 'code'), 'a staff tool is no tool for it');
 
         // A service credential of the same site still sees the staff tools.
-        self::assertContains('shop-orders', self::listed($this->server('a', [EndpointMemberTool::class])));
+        self::assertSame(['my-notes', 'shared-notes', 'shop-orders'], self::listed($this->server('a', [EndpointMemberTool::class])));
     }
 }
