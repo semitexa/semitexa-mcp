@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Mcp\Application\Service\Endpoint;
 
 use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Core\Tool\ToolAudience;
 use Semitexa\Core\Tool\ToolCall;
 use Semitexa\Core\Tool\ToolDefinition;
 use Semitexa\Core\Tool\ToolInterface;
@@ -93,7 +94,7 @@ final class CallerToolProvider implements McpToolProviderInterface
             }
             $result = $instance->call($arguments, new ToolCall(
                 surface: self::SURFACE,
-                actorId: $this->caller->id,
+                actorId: $this->caller->actorId(),
                 tenantId: $this->requestTenantId,
             ));
         } catch (\Throwable $e) {
@@ -102,7 +103,7 @@ final class CallerToolProvider implements McpToolProviderInterface
             $ref = bin2hex(random_bytes(6));
             StaticLoggerBridge::error('mcp', sprintf('Tool "%s" failed on POST /mcp: %s', $name, $e->getMessage()), [
                 'ref' => $ref,
-                'actor' => $this->caller->id,
+                'actor' => $this->caller->actorId(),
                 'tenant' => $this->requestTenantId,
                 'exception' => $e::class,
             ]);
@@ -131,6 +132,11 @@ final class CallerToolProvider implements McpToolProviderInterface
         $tools = $this->scope->visibleTo($onSurface, $this->caller->tenantId);
         $visible = [];
         foreach ($tools as $tool) {
+            // A personal access token is its account, whose role this package cannot read: it
+            // gets what a site's members may use, never a staff tool (Fable, api#48).
+            if ($this->caller->ownerId !== null && $tool->audience !== ToolAudience::Members) {
+                continue;
+            }
             if ($tool->command === null && is_subclass_of($tool->class, ToolInterface::class)) {
                 $visible[$tool->mcpName()] = $tool;
             }

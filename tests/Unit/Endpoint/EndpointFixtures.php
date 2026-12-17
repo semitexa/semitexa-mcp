@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Mcp\Tests\Unit\Endpoint;
 
 use Semitexa\Core\Tool\AsTool;
+use Semitexa\Core\Tool\ToolAudience;
 use Semitexa\Core\Tool\ToolCall;
 use Semitexa\Core\Tool\ToolInterface;
 use Semitexa\Core\Tool\ToolResult;
@@ -77,5 +78,15 @@ final class EndpointLongNameTool implements ToolInterface
     public function call(array $arguments, ToolCall $call): ToolResult
     {
         return ToolResult::text('long');
+    }
+}
+
+/** A tool a site's members may use; echoes the actor, so a test sees whose call it was. */
+#[AsTool(name: 'my-notes', summary: 'Read my notes.', surfaces: ['mcp'], audience: ToolAudience::Members)]
+final class EndpointMemberTool implements ToolInterface
+{
+    public function call(array $arguments, ToolCall $call): ToolResult
+    {
+        return ToolResult::text(sprintf('%s|%s', $call->actorId, $call->tenantId));
     }
 }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Mcp\Application\Payload\Request;
 
+use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Authorization\Attribute\AsServicePayload;
 use Semitexa\Core\Csrf\Attribute\CsrfExempt;
 use Semitexa\Core\Http\Response\ResourceResponse;
@@ -17,10 +18,14 @@ use Semitexa\Core\Http\Response\ResourceResponse;
  * reaches the handler, and the handler asks McpCallerResolverInterface again,
  * which wants the `mcp` scope.
  *
+ * #[RequiresScope('mcp')]: a personal access token reaches only routes that name its scope
+ * (semitexa/api), and this one does.
+ *
  * CSRF-exempt: the caller is an agent with a bearer token and no session; a
  * browser cannot send that Authorization header across sites.
  */
 #[CsrfExempt]
+#[RequiresScope('mcp')]
 #[AsServicePayload(
     path: '/mcp',
     methods: ['POST'],
