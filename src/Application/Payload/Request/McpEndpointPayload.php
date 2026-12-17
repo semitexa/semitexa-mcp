@@ -6,8 +6,10 @@ namespace Semitexa\Mcp\Application\Payload\Request;
 
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Authorization\Attribute\AsServicePayload;
+use Semitexa\Core\Attribute\RateLimit;
 use Semitexa\Core\Csrf\Attribute\CsrfExempt;
 use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\RateLimit\RateLimitKey;
 
 /**
  * The app's MCP endpoint: Streamable HTTP, stateless, one JSON-RPC message per
@@ -26,6 +28,7 @@ use Semitexa\Core\Http\Response\ResourceResponse;
  */
 #[CsrfExempt]
 #[RequiresScope('mcp')]
+#[RateLimit(self::CALLS_PER_MINUTE, 60, by: RateLimitKey::User)]
 #[AsServicePayload(
     path: '/mcp',
     methods: ['POST'],
@@ -33,4 +36,10 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 )]
 final class McpEndpointPayload
 {
+    /**
+     * Messages one credential may send a minute. Counted after authentication, by the
+     * principal's id, which for a token is its credential id: each personal access token has
+     * a budget of its own, and one runaway agent cannot spend another's or its account's.
+     */
+    public const int CALLS_PER_MINUTE = 120;
 }
