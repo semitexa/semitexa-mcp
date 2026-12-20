@@ -37,6 +37,51 @@ final readonly class McpTool
         return is_array($required) ? array_values(array_filter($required, 'is_string')) : [];
     }
 
+    /**
+     * Arguments that show the shape of a call: each required input with a value its schema
+     * gives (an example, the first allowed value, the default) or one of its type, so an agent
+     * told what is missing sees how to send it (idea-mcp-missing-argument-error-shows-example).
+     *
+     * @return array<string, mixed>
+     */
+    public function exampleArguments(): array
+    {
+        $properties = is_array($this->inputSchema['properties'] ?? null) ? $this->inputSchema['properties'] : [];
+        $example = [];
+        foreach ($this->requiredInputs() as $input) {
+            $property = is_array($properties[$input] ?? null) ? $properties[$input] : [];
+            $example[$input] = self::exampleOf($input, $property);
+        }
+
+        return $example;
+    }
+
+    /** @param array<array-key, mixed> $property */
+    private static function exampleOf(string $input, array $property): mixed
+    {
+        if (is_array($property['examples'] ?? null) && array_key_exists(0, $property['examples'])) {
+            return $property['examples'][0];
+        }
+        if (is_array($property['enum'] ?? null) && array_key_exists(0, $property['enum'])) {
+            return $property['enum'][0];
+        }
+        if (array_key_exists('default', $property)) {
+            return $property['default'];
+        }
+        $type = $property['type'] ?? 'string';
+        $type = is_array($type) ? ($type[0] ?? 'string') : $type;
+
+        return match ($type) {
+            'integer' => 1,
+            'number' => 1.5,
+            'boolean' => true,
+            'array' => [],
+            'object' => new \stdClass(),
+            'null' => null,
+            default => '<' . $input . '>',
+        };
+    }
+
     /** @return array<string, mixed> */
     public function toArray(): array
     {

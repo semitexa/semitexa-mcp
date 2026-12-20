@@ -85,13 +85,35 @@ final class McpServerTest extends TestCase
         self::assertSame(['content' => [['type' => 'text', 'text' => 'throw failed: disk on fire']], 'isError' => true], $threw['result']);
     }
 
+    /** idea-mcp-missing-argument-error-shows-example: the error shows the shape of a call, from the schema. */
+    #[Test]
+    public function a_missing_argument_error_shows_a_call_built_from_the_schema(): void
+    {
+        $tool = new McpTool('plan', 'Plans.', ['type' => 'object', 'properties' => [
+            'goal' => ['type' => 'string', 'examples' => ['add a blog']],
+            'phase' => ['type' => 'string', 'enum' => ['work', 'right']],
+            'limit' => ['type' => 'integer'],
+            'dry' => ['type' => 'boolean', 'default' => false],
+            'files' => ['type' => 'array'],
+            'meta' => ['type' => 'object'],
+            'note' => ['type' => 'string'],
+            'optional' => ['type' => 'string'],
+        ], 'required' => ['goal', 'phase', 'limit', 'dry', 'files', 'meta', 'note', 'bare']]);
+
+        self::assertSame(
+            '{"goal":"add a blog","phase":"work","limit":1,"dry":false,"files":[],"meta":{},"note":"<note>","bare":"<bare>"}',
+            json_encode($tool->exampleArguments()),
+            'only what is required, each from its example, its first allowed value, its default or its type',
+        );
+    }
+
     #[Test]
     public function an_unknown_tool_missing_arguments_or_a_list_of_arguments_is_an_invalid_params_error(): void
     {
         $server = $this->server([new ProbeTools()]);
 
         self::assertSame(['code' => -32602, 'message' => 'No tool "nope".'], $server->handle($this->request('tools/call', ['name' => 'nope']))['error']);
-        self::assertSame(['code' => -32602, 'message' => '"echo" needs word.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']);
+        self::assertSame(['code' => -32602, 'message' => '"echo" needs word. Call it with arguments like {"word":"<word>"}.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']);
         self::assertSame(['code' => -32602, 'message' => 'The arguments of "echo" are an object.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => ['hi']]))['error']);
     }
 
