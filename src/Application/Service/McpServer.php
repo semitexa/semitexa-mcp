@@ -149,14 +149,16 @@ final class McpServer
         /** @var array<string, mixed> $arguments */
         $missing = array_values(array_filter($entry['tool']->requiredInputs(), static fn (string $k): bool => !array_key_exists($k, $arguments)));
         if ($missing !== []) {
+            $message = sprintf('"%s" needs %s.', $name, implode(', ', $missing));
             // The shape of a call, so the agent need not guess it (idea-mcp-missing-argument-error-shows-example).
-            return self::error($id, self::INVALID_PARAMS, sprintf(
-                '"%s" needs %s. Call it with arguments like %s.',
-                $name,
-                implode(', ', $missing),
-                // An object, even when every key reads as a number ('0'): arguments are one (review, mcp#15).
-                json_encode((object) $entry['tool']->exampleArguments(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-            ));
+            // Not one whose keys all read as numbers: the transports decode {"0":…} as a list, which the
+            // check above refuses, so that example would fail on retry (review, mcp#15).
+            $example = $entry['tool']->exampleArguments();
+            if ($example === [] || !array_is_list($example)) {
+                $message .= ' Call it with arguments like ' . json_encode((object) $example, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . '.';
+            }
+
+            return self::error($id, self::INVALID_PARAMS, $message);
         }
 
         try {

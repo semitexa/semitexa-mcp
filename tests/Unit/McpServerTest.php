@@ -107,9 +107,9 @@ final class McpServerTest extends TestCase
         );
     }
 
-    /** Review, mcp#15: an input named "0" still makes an arguments object, not a list. */
+    /** Review, mcp#15: an example whose keys all read as numbers decodes as a list, which the server refuses; none is shown. */
     #[Test]
-    public function an_example_whose_keys_read_as_numbers_is_still_an_object(): void
+    public function an_example_the_server_would_refuse_is_left_out(): void
     {
         $server = $this->server([new class implements McpToolProviderInterface {
             public function tools(): array
@@ -124,9 +124,23 @@ final class McpServerTest extends TestCase
         }]);
 
         self::assertSame(
-            ['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'],
+            ['code' => -32602, 'message' => '"numbered" needs 0.'],
             $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
         );
+    }
+
+    /** Review, mcp#15: the example, sent back as a transport decodes it, is a call the server takes. */
+    #[Test]
+    public function the_example_sent_back_is_taken(): void
+    {
+        $server = $this->server([new ProbeTools()]);
+        $message = (string) $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']['message'];
+        self::assertSame(1, preg_match('/like (\{.*\})\.$/', $message, $m), $message);
+
+        $retry = $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => json_decode($m[1], true)]));
+
+        self::assertArrayNotHasKey('error', $retry);
+        self::assertArrayHasKey('result', $retry);
     }
 
     #[Test]
