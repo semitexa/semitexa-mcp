@@ -77,6 +77,10 @@ final class McpServer
     }
 
     /**
+     * A tools/call's params.arguments may be an array, an \ArrayObject or a \stdClass. A plain PHP
+     * list reads as a JSON array and is refused, so a direct caller whose argument names read as
+     * numbers ({"0":…}) passes an object, or decodes the JSON through keepArgumentsObject() (review, mcp#16).
+     *
      * @param array<array-key, mixed> $message
      * @return array<string, mixed>|null the response; null for a notification
      */
@@ -171,6 +175,10 @@ final class McpServer
             return self::error($id, self::INVALID_PARAMS, sprintf('No tool "%s".', $name));
         }
         $arguments = $params['arguments'] ?? [];
+        // What json_decode(…, false) gives a direct caller: an object, whatever its names read as.
+        if ($arguments instanceof \stdClass) {
+            $arguments = new \ArrayObject(get_object_vars($arguments));
+        }
         // A JSON object the transport kept as one: {"0":…} decodes to a PHP list, and is still an object.
         $object = $arguments instanceof \ArrayObject;
         if ($object) {

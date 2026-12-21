@@ -129,6 +129,44 @@ final class McpServerTest extends TestCase
         );
     }
 
+    /** Review, mcp#16: a direct caller sends the shown example back as an object, and the schema of tools/list is one. */
+    #[Test]
+    public function a_direct_caller_sends_numeric_names_back_as_an_object_and_the_schema_lists_them_as_one(): void
+    {
+        $seen = new \ArrayObject();
+        $server = $this->server([new class ($seen) implements McpToolProviderInterface {
+            public function __construct(private \ArrayObject $seen)
+            {
+            }
+
+            public function tools(): array
+            {
+                return [new McpTool('numbered', 'Needs an input named 0.', ['type' => 'object', 'properties' => ['0' => ['type' => 'string']], 'required' => ['0']])];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                $this->seen->append($arguments);
+
+                return McpToolResult::json(['ok' => true]);
+            }
+        }]);
+
+        $example = json_decode('{"0":"<0>"}', false);
+        $response = $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => $example]));
+        self::assertSame(true, $response['result']['structuredContent']['ok'] ?? $response, 'the example, sent back as the object it decodes to');
+        self::assertSame([[0 => '<0>']], $seen->getArrayCopy());
+        self::assertSame(
+            ['code' => -32602, 'message' => 'The arguments of "numbered" are an object.'],
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['<0>']]))['error'],
+            'a plain list is still a JSON array',
+        );
+        self::assertStringContainsString(
+            '"inputSchema":{"type":"object","properties":{"0":{"type":"string"}}',
+            (string) json_encode($server->handle($this->request('tools/list', []))),
+        );
+    }
+
     /** Review, mcp#15: an example JSON cannot hold leaves the hint out; one with broken UTF-8 has it replaced. */
     #[Test]
     public function an_example_json_cannot_hold_leaves_only_the_names(): void
