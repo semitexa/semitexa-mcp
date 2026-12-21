@@ -5,11 +5,18 @@ declare(strict_types=1);
 namespace Semitexa\Mcp\Application\Service\Endpoint;
 
 use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Core\Tenant\TenantContextAccess;
+use Semitexa\Core\Tenant\TenantContextInterface;
+use Semitexa\Core\Tool\AppAccessDecision;
+use Semitexa\Core\Tool\AppAccessRule;
+use Semitexa\Core\Tool\AppAccessSubject;
+use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\ToolAudience;
 use Semitexa\Core\Tool\ToolCall;
 use Semitexa\Core\Tool\ToolDefinition;
 use Semitexa\Core\Tool\ToolInterface;
 use Semitexa\Core\Tool\ToolTenantScope;
+use Semitexa\Core\Tool\UnknownAppException;
 use Semitexa\Mcp\Domain\Contract\McpToolProviderInterface;
 use Semitexa\Mcp\Domain\Model\McpCaller;
 use Semitexa\Mcp\Domain\Model\McpTool;
@@ -23,8 +30,17 @@ use Semitexa\Mcp\Domain\Model\McpToolResult;
  * only {@see ToolInterface} tools: a console-command tool runs in the CLI,
  * which a web request does not reach.
  *
+ * A tool follows its app ({@see AppCatalog::appOf()}): what the site says about
+ * the app ({@see AppAccessRule}) decides for the tool too. Off hides it from the
+ * site's credentials and tokens alike; restricted leaves it to the site's own
+ * service credential and to a personal token whose account holds the grant; on
+ * gives a site a project app's tools its modules never mapped. The operator is
+ * the install's owner and keeps every allowed app. A site's yes lifts no
+ * ceiling: an operatorOnly tool stays the operator's, a staff tool stays out
+ * of a personal token's reach. A tool of no app keeps the module rule alone.
+ *
  * A call is looked up in the same filtered list, so a tool the caller cannot
- * see cannot be called by guessing its name.
+ * see cannot be called by guessing its name: it answers as a name no tool has.
  *
  * A tool runs in the request's tenant: ToolCall::$tenantId is the tenant the
  * request resolved to, the same one its injected tenant-aware stores use. A
@@ -52,6 +68,15 @@ final class CallerToolProvider implements McpToolProviderInterface
         private readonly \Closure $instantiate,
         /** The tenant the request resolved to: the one every call runs in. */
         private readonly string $requestTenantId,
+        /** The apps of the running code: which app a tool belongs to. */
+        private readonly AppCatalog $apps,
+        /** The one rule every door of an app asks; built around the install's store, or none. */
+        private readonly AppAccessRule $rule,
+        /**
+         * The site the request is for, as the rule takes it ({@see self::siteOf()}): '' for the
+         * single or the root site, null for a site a tenancy install could not name.
+         */
+        private readonly ?string $siteId,
     ) {}
 
     /** @return list<McpTool> */
@@ -124,24 +149,88 @@ final class CallerToolProvider implements McpToolProviderInterface
             return $this->visible;
         }
 
-        $onSurface = array_values(array_filter(
-            $this->surfaceTools,
-            static fn (ToolDefinition $tool): bool => $tool->isOn(self::SURFACE),
-        ));
-        // A null tenant is the operator: every tool. A tenant never sees an operatorOnly one.
-        $tools = $this->scope->visibleTo($onSurface, $this->caller->tenantId);
+        $tenant = $this->caller->tenantId;
+        $operator = $this->caller->isOperator();
+        $subject = $this->subject();
+        /** @var array<string, AppAccessDecision> $said by app name: one answer per app per request */
+        $said = [];
         $visible = [];
-        foreach ($tools as $tool) {
+        foreach ($this->surfaceTools as $tool) {
+            if (!$tool->isOn(self::SURFACE) || $tool->command !== null || !is_subclass_of($tool->class, ToolInterface::class)) {
+                continue;
+            }
+            // Ceilings first, and no site lifts them: an operatorOnly tool is the operator's.
+            if ($tool->operatorOnly && !$operator) {
+                continue;
+            }
             // A personal access token is its account, whose role this package cannot read: it
             // gets what a site's members may use, never a staff tool (Fable, api#48).
             if ($this->caller->ownerId !== null && $tool->audience !== ToolAudience::Members) {
                 continue;
             }
-            if ($tool->command === null && is_subclass_of($tool->class, ToolInterface::class)) {
-                $visible[$tool->mcpName()] = $tool;
+            // The module rule: a null tenant sees every module's tools, a tenant its own and the packaged ones.
+            $moduleRule = $tenant === null || $this->scope->moduleAllows($tool->class, $tenant);
+
+            try {
+                $app = $this->apps->appOf($tool->class);
+            } catch (UnknownAppException) {
+                // Part of an app nobody can vouch for (AppCatalog::problems() names it): nobody's.
+                continue;
             }
+            if ($app !== null) {
+                $asApp = $this->apps->find($app);
+                if ($asApp === null) {
+                    continue;
+                }
+                $said[$app] ??= $this->rule->decide($asApp, $subject, $this->siteId);
+                if (!$said[$app]->opens($moduleRule)) {
+                    continue;
+                }
+            } elseif (!$moduleRule) {
+                continue;
+            }
+            $visible[$tool->mcpName()] = $tool;
         }
 
         return $this->visible = $visible;
+    }
+
+    /**
+     * Who the caller is to the app rule, by what its credential is:
+     *
+     *  - a personal access token: the account it acts as, opened by a grant; never an admin or
+     *    the owner, whoever issued it;
+     *  - a credential bound to no site: the operator, the install's owner;
+     *  - a site's service credential: the site itself, which passes restricted. Only on its own
+     *    site: semitexa/api refuses it anywhere else, and here it would be a guest.
+     */
+    private function subject(): AppAccessSubject
+    {
+        if ($this->caller->ownerId !== null) {
+            return $this->caller->ownerId !== '' ? AppAccessSubject::account($this->caller->ownerId) : AppAccessSubject::guest();
+        }
+        if ($this->caller->tenantId === null) {
+            return AppAccessSubject::owner($this->caller->id);
+        }
+
+        return $this->siteId !== null && $this->caller->tenantId === $this->requestTenantId
+            ? AppAccessSubject::siteCredential($this->siteId)
+            : AppAccessSubject::guest();
+    }
+
+    /**
+     * The site $context names, as the app rule takes it: '' for the single site of an install
+     * without tenancy and for the root site of one with it, a tenant's id for that site, null for
+     * a tenancy install whose request has no site it can name. A lost site is never read as '':
+     * that is a real site's state. The same naming semitexa/platform-user keeps its rows under
+     * (its RequestSite), which this package does not require.
+     */
+    public static function siteOf(?TenantContextInterface $context, bool $tenancyEnabled): ?string
+    {
+        if ($context === null) {
+            return $tenancyEnabled ? null : '';
+        }
+
+        return TenantContextAccess::isDefault($context) ? '' : TenantContextAccess::tenantId($context);
     }
 }

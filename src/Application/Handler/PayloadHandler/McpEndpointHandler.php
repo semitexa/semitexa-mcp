@@ -15,8 +15,12 @@ use Semitexa\Core\Environment;
 use Semitexa\Core\Http\HttpStatus;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Tenant\TenancyBootstrapperInterface;
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
+use Semitexa\Core\Tool\AppAccessInterface;
+use Semitexa\Core\Tool\AppAccessRule;
+use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\ToolDefinition;
 use Semitexa\Core\Tool\ToolRegistry;
 use Semitexa\Core\Tool\ToolTenantScope;
@@ -46,8 +50,19 @@ final class McpEndpointHandler implements TypedHandlerInterface
     #[WorkerState('The tenant scope holds the module registry it reads; caller-independent.')]
     private static ?ToolTenantScope $scope = null;
 
+    #[WorkerState('The apps of the running code and which app a tool belongs to: derived from code, read once per worker; holds no request data.')]
+    private static ?AppCatalog $apps = null;
+
     #[InjectAsReadonly]
     protected TenantContextStoreInterface $tenantContextStore;
+
+    /** Bound by semitexa/tenancy; absent in an install without it. */
+    #[InjectAsReadonly(optional: true)]
+    protected TenancyBootstrapperInterface $tenancy;
+
+    /** Where each site's app state and grants are kept (semitexa/platform-user); absent in an install that keeps none. */
+    #[InjectAsReadonly(optional: true)]
+    protected AppAccessInterface $appAccess;
 
     #[InjectAsReadonly]
     protected McpCallerResolverInterface $callers;
@@ -82,6 +97,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
         }
 
         $container = $this->container;
+        $tenantContext = $this->tenantContextStore->tryGet();
         $server = new McpServer([new CallerToolProvider(
             caller: $caller,
             surfaceTools: self::$surfaceTools ??= (new ToolRegistry())->forSurface(CallerToolProvider::SURFACE, includeOperatorOnly: true),
@@ -96,7 +112,12 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
                 return new $class();
             },
-            requestTenantId: TenantContextAccess::tenantIdOrDefault($this->tenantContextStore->tryGet()),
+            requestTenantId: TenantContextAccess::tenantIdOrDefault($tenantContext),
+            apps: self::$apps ??= new AppCatalog(),
+            // Built per request around the install's store (none: every app is as before);
+            // the store keeps its answers for the request only, so a revoke is seen on the next.
+            rule: new AppAccessRule(isset($this->appAccess) ? $this->appAccess : null),
+            siteId: CallerToolProvider::siteOf($tenantContext, isset($this->tenancy) && $this->tenancy->isEnabled()),
         )]);
 
         $answer = $server->handle($message);
