@@ -154,7 +154,8 @@ final class McpServer
                 '"%s" needs %s. Call it with arguments like %s.',
                 $name,
                 implode(', ', $missing),
-                json_encode($entry['tool']->exampleArguments(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                // An object, even when every key reads as a number ('0'): arguments are one (review, mcp#15).
+                json_encode((object) $entry['tool']->exampleArguments(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
             ));
         }
 

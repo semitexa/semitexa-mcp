@@ -107,6 +107,28 @@ final class McpServerTest extends TestCase
         );
     }
 
+    /** Review, mcp#15: an input named "0" still makes an arguments object, not a list. */
+    #[Test]
+    public function an_example_whose_keys_read_as_numbers_is_still_an_object(): void
+    {
+        $server = $this->server([new class implements McpToolProviderInterface {
+            public function tools(): array
+            {
+                return [new McpTool('numbered', 'Needs an input named 0.', ['type' => 'object', 'properties' => ['0' => ['type' => 'string'], 'word' => ['type' => 'string']], 'required' => ['0']])];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                return McpToolResult::json([]);
+            }
+        }]);
+
+        self::assertSame(
+            ['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'],
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
+        );
+    }
+
     #[Test]
     public function an_unknown_tool_missing_arguments_or_a_list_of_arguments_is_an_invalid_params_error(): void
     {
