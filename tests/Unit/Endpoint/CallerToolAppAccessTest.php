@@ -305,8 +305,47 @@ final class CallerToolAppAccessTest extends TestCase
         // semitexa/api refuses such a request before it gets here; this holds alone.
         $server = $this->server('b', self::site(['Ledger' => AppSiteState::Restricted]), requestTenant: 'a');
 
-        self::assertSame(['my-notes', 'shared-notes'], self::listed($server));
+        // verify:accept-test-change security review M3: a credential bound to another site sees no tool at all, not a guest's share
+        self::assertSame([], self::listed($server));
         self::assertSame(self::unknown('ledger-close'), self::call($server, 'ledger-close'));
+        self::assertSame(self::unknown('shared-notes'), self::call($server, 'shared-notes'));
+    }
+
+    #[Test]
+    public function a_credential_of_another_site_sees_nothing_of_what_this_site_turned_on(): void
+    {
+        // On answers yes to a guest, and overrides the module rule: it must not reach a stranger.
+        $access = new EndpointAppAccess(
+            ['a' => ['Ledger' => AppSiteState::On, 'Backoffice' => AppSiteState::On], 'b' => ['Ledger' => AppSiteState::On]],
+            [['a', 'Ledger', 'alice'], ['b', 'Ledger', 'alice']],
+        );
+
+        $service = $this->server('b', $access, requestTenant: 'a');
+        self::assertSame([], self::listed($service));
+        foreach (['ledger-close', 'ledger-entries', 'backoffice-report', 'my-notes', 'shared-notes'] as $name) {
+            self::assertSame(self::unknown($name), self::call($service, $name), $name);
+        }
+
+        $token = $this->server('b', $access, 'alice', requestTenant: 'a');
+        self::assertSame([], self::listed($token));
+        foreach (['ledger-entries', 'my-notes'] as $name) {
+            self::assertSame(self::unknown($name), self::call($token, $name), $name);
+        }
+
+        // The same two on their own site, so the empty lists above are the mismatch's doing.
+        self::assertSame(['ledger-close', 'ledger-entries', 'my-notes', 'shared-notes'], self::listed($this->server('b', $access)));
+        self::assertSame(['ledger-entries', 'my-notes'], self::listed($this->server('b', $access, 'alice')));
+        // And the operator, bound to no site, is on every site.
+        self::assertSame('report', self::call($this->server(null, $access, requestTenant: 'a'), 'backoffice-report'));
+    }
+
+    #[Test]
+    public function a_credential_of_another_site_sees_nothing_where_no_app_access_is_kept_or_the_site_was_lost(): void
+    {
+        self::assertSame([], self::listed($this->server('b', null, requestTenant: 'a')));
+        self::assertSame([], self::listed($this->server('b', null, 'alice', requestTenant: 'a')));
+        self::assertSame(self::unknown('my-notes'), self::call($this->server('b', null, 'alice', requestTenant: 'a'), 'my-notes'));
+        self::assertSame([], self::listed($this->server('b', self::site(['Ledger' => AppSiteState::On]), site: null, requestTenant: 'a')));
     }
 
     #[Test]

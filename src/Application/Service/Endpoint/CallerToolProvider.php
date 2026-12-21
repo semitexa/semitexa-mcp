@@ -39,6 +39,11 @@ use Semitexa\Mcp\Domain\Model\McpToolResult;
  * ceiling: an operatorOnly tool stays the operator's, a staff tool stays out
  * of a personal token's reach. A tool of no app keeps the module rule alone.
  *
+ * A credential bound to a site is that site's alone: on a request for any other
+ * site it sees no tool at all, a service credential and a personal token alike,
+ * whatever that site turned on. semitexa/api refuses such a request before it
+ * gets here; this holds alone.
+ *
  * A call is looked up in the same filtered list, so a tool the caller cannot
  * see cannot be called by guessing its name: it answers as a name no tool has.
  *
@@ -150,6 +155,11 @@ final class CallerToolProvider implements McpToolProviderInterface
         }
 
         $tenant = $this->caller->tenantId;
+        // A credential bound to a site has nothing on another one: no module's tools, no app
+        // that site turned on for everyone. Compared as semitexa/api compares the binding.
+        if ($tenant !== null && $tenant !== $this->requestTenantId) {
+            return $this->visible = [];
+        }
         $operator = $this->caller->isOperator();
         $subject = $this->subject();
         /** @var array<string, AppAccessDecision> $said by app name: one answer per app per request */
@@ -202,7 +212,7 @@ final class CallerToolProvider implements McpToolProviderInterface
      *    the owner, whoever issued it;
      *  - a credential bound to no site: the operator, the install's owner;
      *  - a site's service credential: the site itself, which passes restricted. Only on its own
-     *    site: semitexa/api refuses it anywhere else, and here it would be a guest.
+     *    site: on any other {@see visible()} gave it nothing before asking, and here it is a guest.
      */
     private function subject(): AppAccessSubject
     {
