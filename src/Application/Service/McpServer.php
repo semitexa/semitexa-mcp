@@ -60,10 +60,13 @@ final class McpServer
     public static function keepArgumentsObject(array $message, string $json): array
     {
         $params = $message['params'] ?? null;
-        if (!is_array($params) || !is_array($params['arguments'] ?? null) || $params['arguments'] === [] || !array_is_list($params['arguments'])) {
+        // Only tools/call checks for an object; prompts/get takes the arguments as they are (review, mcp#16).
+        if (($message['method'] ?? null) !== 'tools/call' || !is_array($params) || !is_array($params['arguments'] ?? null) || $params['arguments'] === [] || !array_is_list($params['arguments'])) {
             return $message;
         }
-        $raw = json_decode($json, false);
+        // Only the shape is read here: a member named with a leading NUL, which json_decode(…, false)
+        // cannot make a property, is renamed for this read, or the whole body would read as null (review, mcp#16).
+        $raw = json_decode((string) preg_replace('/"\\\\u0000/i', '"\\\\u0001', $json), false);
         if (!$raw instanceof \stdClass || !($raw->params ?? null) instanceof \stdClass || !(($raw->params->arguments ?? null) instanceof \stdClass)) {
             return $message;
         }

@@ -128,4 +128,18 @@ final class McpEndpointMessageShapeTest extends TestCase
         self::assertIsArray($list);
         self::assertSame(['name' => 'n', 'arguments' => ['x']], $list['params'] ?? null);
     }
+
+    /** Review, mcp#16: prompts/get gets its arguments as they were; a member named with a leading NUL keeps the object. */
+    #[Test]
+    public function only_tools_call_arguments_are_kept_an_object_and_a_nul_named_member_does_not_stop_it(): void
+    {
+        $prompt = McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{"name":"p","arguments":{"0":"x"}}}');
+        $nul = McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"n","arguments":{"0":"x"},"_meta":{"\\u0000k":1}}}');
+
+        self::assertIsArray($prompt);
+        self::assertSame(['name' => 'p', 'arguments' => ['x']], $prompt['params'] ?? null);
+        self::assertIsArray($nul);
+        self::assertIsArray($nul['params'] ?? null);
+        self::assertEquals(new \ArrayObject([0 => 'x']), $nul['params']['arguments'] ?? null);
+    }
 }
