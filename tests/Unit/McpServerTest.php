@@ -129,6 +129,29 @@ final class McpServerTest extends TestCase
         );
     }
 
+    /** Review, mcp#15: an example JSON cannot hold leaves the hint out; one with broken UTF-8 has it replaced. */
+    #[Test]
+    public function an_example_json_cannot_hold_leaves_only_the_names(): void
+    {
+        $server = $this->server([new class implements McpToolProviderInterface {
+            public function tools(): array
+            {
+                return [
+                    new McpTool('ratio', 'Needs a ratio.', ['type' => 'object', 'properties' => ['ratio' => ['type' => 'number', 'default' => \INF]], 'required' => ['ratio']]),
+                    new McpTool('label', 'Needs a label.', ['type' => 'object', 'properties' => ['label' => ['type' => 'string', 'examples' => ["caf\xE9"]]], 'required' => ['label']]),
+                ];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                return McpToolResult::json([]);
+            }
+        }]);
+
+        self::assertSame(['code' => -32602, 'message' => '"ratio" needs ratio.'], $server->handle($this->request('tools/call', ['name' => 'ratio', 'arguments' => ['x' => 1]]))['error'] ?? null);
+        self::assertSame(['code' => -32602, 'message' => "\"label\" needs label. Call it with arguments like {\"label\":\"caf\u{FFFD}\"}."], $server->handle($this->request('tools/call', ['name' => 'label', 'arguments' => ['x' => 1]]))['error'] ?? null);
+    }
+
     /** Review, mcp#15: the example, sent back as a transport decodes it, is a call the server takes. */
     #[Test]
     public function the_example_sent_back_is_taken(): void

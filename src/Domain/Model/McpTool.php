@@ -42,7 +42,7 @@ final readonly class McpTool
      * gives (an example, the first allowed value, the default) or one of its type, so an agent
      * told what is missing sees how to send it (idea-mcp-missing-argument-error-shows-example).
      *
-     * @return array<string, mixed>
+     * @return array<array-key, mixed> keyed by input name; PHP makes a name like "0" an int key
      */
     public function exampleArguments(): array
     {

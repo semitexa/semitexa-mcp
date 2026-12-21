@@ -154,8 +154,12 @@ final class McpServer
             // Not one whose keys all read as numbers: the transports decode {"0":…} as a list, which the
             // check above refuses, so that example would fail on retry (review, mcp#15).
             $example = $entry['tool']->exampleArguments();
-            if ($example === [] || !array_is_list($example)) {
-                $message .= ' Call it with arguments like ' . json_encode((object) $example, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . '.';
+            // Nor one JSON cannot hold (INF, NAN): the hint is left out, the names stay (review, mcp#15).
+            $json = $example === [] || !array_is_list($example)
+                ? json_encode((object) $example, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)
+                : false;
+            if ($json !== false) {
+                $message .= ' Call it with arguments like ' . $json . '.';
             }
 
             return self::error($id, self::INVALID_PARAMS, $message);
