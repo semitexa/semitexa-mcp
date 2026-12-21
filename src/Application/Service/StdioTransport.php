@@ -27,7 +27,7 @@ final class StdioTransport
             }
             $message = json_decode($line, true);
             $response = is_array($message) && !array_is_list($message)
-                ? $this->answer($server, $message, $err)
+                ? $this->answer($server, McpServer::keepArgumentsObject($message, $line), $err)
                 : McpServer::error(null, McpServer::PARSE_ERROR, 'Parse error: one JSON-RPC object per line.');
             if ($response === null) {
                 continue;

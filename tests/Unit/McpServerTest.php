@@ -107,9 +107,9 @@ final class McpServerTest extends TestCase
         );
     }
 
-    /** Review, mcp#15: an example whose keys all read as numbers decodes as a list, which the server refuses; none is shown. */
+    /** tk-mcp-numeric-argument-names-decode-as-list: the transports keep {"0":…} an object, so its example is shown, as one. */
     #[Test]
-    public function an_example_the_server_would_refuse_is_left_out(): void
+    public function an_example_whose_keys_read_as_numbers_is_shown_as_an_object(): void
     {
         $server = $this->server([new class implements McpToolProviderInterface {
             public function tools(): array
@@ -124,7 +124,7 @@ final class McpServerTest extends TestCase
         }]);
 
         self::assertSame(
-            ['code' => -32602, 'message' => '"numbered" needs 0.'],
+            ['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'],
             $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
         );
     }

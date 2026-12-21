@@ -114,4 +114,18 @@ final class McpEndpointMessageShapeTest extends TestCase
         self::assertIsArray($error);
         self::assertSame(-32603, $error['code'] ?? null);
     }
+
+    /** tk-mcp-numeric-argument-names-decode-as-list: the endpoint keeps an arguments object one, and a JSON array a list. */
+    #[Test]
+    public function arguments_whose_names_read_as_numbers_stay_an_object(): void
+    {
+        $object = McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"n","arguments":{"0":"x"}}}');
+        $list = McpEndpointHandler::message('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"n","arguments":["x"]}}');
+
+        self::assertIsArray($object);
+        self::assertIsArray($object['params'] ?? null);
+        self::assertEquals(new \ArrayObject([0 => 'x']), $object['params']['arguments'] ?? null);
+        self::assertIsArray($list);
+        self::assertSame(['name' => 'n', 'arguments' => ['x']], $list['params'] ?? null);
+    }
 }
