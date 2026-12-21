@@ -136,7 +136,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
             }
         }
 
-        return $message === [] ? McpServer::INVALID_REQUEST : $message;
+        return $message === [] ? McpServer::INVALID_REQUEST : McpServer::keepArgumentsObject($message, $body);
     }
 
     /**

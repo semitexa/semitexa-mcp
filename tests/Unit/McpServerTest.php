@@ -107,9 +107,9 @@ final class McpServerTest extends TestCase
         );
     }
 
-    /** Review, mcp#15: an example whose keys all read as numbers decodes as a list, which the server refuses; none is shown. */
+    /** tk-mcp-numeric-argument-names-decode-as-list: the transports keep {"0":…} an object, so its example is shown, as one. */
     #[Test]
-    public function an_example_the_server_would_refuse_is_left_out(): void
+    public function an_example_whose_keys_read_as_numbers_is_shown_as_an_object(): void
     {
         $server = $this->server([new class implements McpToolProviderInterface {
             public function tools(): array
@@ -124,8 +124,46 @@ final class McpServerTest extends TestCase
         }]);
 
         self::assertSame(
-            ['code' => -32602, 'message' => '"numbered" needs 0.'],
+            ['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'],
             $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
+        );
+    }
+
+    /** Review, mcp#16: a direct caller sends the shown example back as an object, and the schema of tools/list is one. */
+    #[Test]
+    public function a_direct_caller_sends_numeric_names_back_as_an_object_and_the_schema_lists_them_as_one(): void
+    {
+        $seen = new \ArrayObject();
+        $server = $this->server([new class ($seen) implements McpToolProviderInterface {
+            public function __construct(private \ArrayObject $seen)
+            {
+            }
+
+            public function tools(): array
+            {
+                return [new McpTool('numbered', 'Needs an input named 0.', ['type' => 'object', 'properties' => ['0' => ['type' => 'string']], 'required' => ['0']])];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                $this->seen->append($arguments);
+
+                return McpToolResult::json(['ok' => true]);
+            }
+        }]);
+
+        $example = json_decode('{"0":"<0>"}', false);
+        $response = $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => $example]));
+        self::assertSame(true, $response['result']['structuredContent']['ok'] ?? $response, 'the example, sent back as the object it decodes to');
+        self::assertSame([[0 => '<0>']], $seen->getArrayCopy());
+        self::assertSame(
+            ['code' => -32602, 'message' => 'The arguments of "numbered" are an object.'],
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['<0>']]))['error'],
+            'a plain list is still a JSON array',
+        );
+        self::assertStringContainsString(
+            '"inputSchema":{"type":"object","properties":{"0":{"type":"string"}}',
+            (string) json_encode($server->handle($this->request('tools/list', []))),
         );
     }
 

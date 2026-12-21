@@ -86,9 +86,9 @@ final readonly class McpTool
     public function toArray(): array
     {
         $schema = $this->inputSchema;
-        if (($schema['properties'] ?? null) === []) {
-            // An empty JSON object, not a list.
-            $schema['properties'] = new \stdClass();
+        if (is_array($schema['properties'] ?? null)) {
+            // A JSON object, also when empty or when its only name reads as a number ("0") (review, mcp#16).
+            $schema['properties'] = (object) $schema['properties'];
         }
 
         return array_filter([

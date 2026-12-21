@@ -46,6 +46,24 @@ final class StdioTransportTest extends TestCase
         self::assertSame(3, $out[2]['id']);
     }
 
+    /**
+     * tk-mcp-numeric-argument-names-decode-as-list: {"0":…} reads as a PHP list once decoded; it is
+     * still the object of arguments it was, and a JSON array is still refused.
+     */
+    #[Test]
+    public function arguments_whose_names_read_as_numbers_are_still_an_object(): void
+    {
+        $out = $this->exchange(implode("\n", [
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"numbered","arguments":{"0":"x"}}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"numbered","arguments":["x"]}}',
+            '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"numbered","arguments":{}}}',
+        ]) . "\n");
+
+        self::assertSame(['content' => [['type' => 'text', 'text' => '{"0":"x"}']], 'isError' => false], $out[0]['result'] ?? null);
+        self::assertSame(['code' => -32602, 'message' => 'The arguments of "numbered" are an object.'], $out[1]['error'] ?? null);
+        self::assertSame(['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'], $out[2]['error'] ?? null);
+    }
+
     /** @return list<array<string, mixed>> every response line, decoded */
     private function exchange(string $input): array
     {
@@ -74,11 +92,17 @@ final class ChattyTools implements McpToolProviderInterface
 {
     public function tools(): array
     {
-        return [new McpTool('chatty', 'Prints, then answers.')];
+        return [
+            new McpTool('chatty', 'Prints, then answers.'),
+            new McpTool('numbered', 'Needs an input named 0.', ['type' => 'object', 'properties' => ['0' => ['type' => 'string']], 'required' => ['0']]),
+        ];
     }
 
     public function call(string $name, array $arguments): McpToolResult
     {
+        if ($name === 'numbered') {
+            return McpToolResult::text((string) json_encode((object) $arguments));
+        }
         echo "debug output that must not reach the client\n";
 
         return McpToolResult::text('done');

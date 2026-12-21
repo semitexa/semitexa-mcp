@@ -49,6 +49,38 @@ final class McpServer
     }
 
     /**
+     * A message decoded to arrays, with its params.arguments put back as the object the JSON had:
+     * json_decode(…, true) turns {"0":"x"} into the list [0 => 'x'], which tools/call would refuse
+     * as a JSON array (tk-mcp-numeric-argument-names-decode-as-list). A JSON array stays a list.
+     *
+     * @template TKey of array-key
+     * @param array<TKey, mixed> $message
+     * @return array<TKey, mixed>
+     */
+    public static function keepArgumentsObject(array $message, string $json): array
+    {
+        $params = $message['params'] ?? null;
+        // Only tools/call checks for an object; prompts/get takes the arguments as they are (review, mcp#16).
+        if (($message['method'] ?? null) !== 'tools/call' || !is_array($params) || !is_array($params['arguments'] ?? null) || $params['arguments'] === [] || !array_is_list($params['arguments'])) {
+            return $message;
+        }
+        // Only the shape is read here: a member named with a leading NUL, which json_decode(…, false)
+        // cannot make a property, is renamed for this read, or the whole body would read as null (review, mcp#16).
+        $raw = json_decode((string) preg_replace('/"\\\\u0000/i', '"\\\\u0001', $json), false);
+        if (!$raw instanceof \stdClass || !($raw->params ?? null) instanceof \stdClass || !(($raw->params->arguments ?? null) instanceof \stdClass)) {
+            return $message;
+        }
+        $params['arguments'] = new \ArrayObject($params['arguments']);
+        $message['params'] = $params;
+
+        return $message;
+    }
+
+    /**
+     * A tools/call's params.arguments may be an array, an \ArrayObject or a \stdClass. A plain PHP
+     * list reads as a JSON array and is refused, so a direct caller whose argument names read as
+     * numbers ({"0":…}) passes an object, or decodes the JSON through keepArgumentsObject() (review, mcp#16).
+     *
      * @param array<array-key, mixed> $message
      * @return array<string, mixed>|null the response; null for a notification
      */
@@ -143,7 +175,16 @@ final class McpServer
             return self::error($id, self::INVALID_PARAMS, sprintf('No tool "%s".', $name));
         }
         $arguments = $params['arguments'] ?? [];
-        if (!is_array($arguments) || ($arguments !== [] && array_is_list($arguments))) {
+        // What json_decode(…, false) gives a direct caller: an object, whatever its names read as.
+        if ($arguments instanceof \stdClass) {
+            $arguments = new \ArrayObject(get_object_vars($arguments));
+        }
+        // A JSON object the transport kept as one: {"0":…} decodes to a PHP list, and is still an object.
+        $object = $arguments instanceof \ArrayObject;
+        if ($object) {
+            $arguments = $arguments->getArrayCopy();
+        }
+        if (!is_array($arguments) || (!$object && $arguments !== [] && array_is_list($arguments))) {
             return self::error($id, self::INVALID_PARAMS, sprintf('The arguments of "%s" are an object.', $name));
         }
         /** @var array<string, mixed> $arguments */
@@ -151,13 +192,9 @@ final class McpServer
         if ($missing !== []) {
             $message = sprintf('"%s" needs %s.', $name, implode(', ', $missing));
             // The shape of a call, so the agent need not guess it (idea-mcp-missing-argument-error-shows-example).
-            // Not one whose keys all read as numbers: the transports decode {"0":…} as a list, which the
-            // check above refuses, so that example would fail on retry (review, mcp#15).
-            $example = $entry['tool']->exampleArguments();
-            // Nor one JSON cannot hold (INF, NAN): the hint is left out, the names stay (review, mcp#15).
-            $json = $example === [] || !array_is_list($example)
-                ? json_encode((object) $example, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)
-                : false;
+            // Always an object, {"0":…} included: the transports keep it one (keepArgumentsObject).
+            // Not one JSON cannot hold (INF, NAN): the hint is left out, the names stay (review, mcp#15).
+            $json = json_encode((object) $entry['tool']->exampleArguments(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($json !== false) {
                 $message .= ' Call it with arguments like ' . $json . '.';
             }
