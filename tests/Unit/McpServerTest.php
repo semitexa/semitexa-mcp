@@ -85,13 +85,94 @@ final class McpServerTest extends TestCase
         self::assertSame(['content' => [['type' => 'text', 'text' => 'throw failed: disk on fire']], 'isError' => true], $threw['result']);
     }
 
+    /** idea-mcp-missing-argument-error-shows-example: the error shows the shape of a call, from the schema. */
+    #[Test]
+    public function a_missing_argument_error_shows_a_call_built_from_the_schema(): void
+    {
+        $tool = new McpTool('plan', 'Plans.', ['type' => 'object', 'properties' => [
+            'goal' => ['type' => 'string', 'examples' => ['add a blog']],
+            'phase' => ['type' => 'string', 'enum' => ['work', 'right']],
+            'limit' => ['type' => 'integer'],
+            'dry' => ['type' => 'boolean', 'default' => false],
+            'files' => ['type' => 'array'],
+            'meta' => ['type' => 'object'],
+            'note' => ['type' => 'string'],
+            'optional' => ['type' => 'string'],
+        ], 'required' => ['goal', 'phase', 'limit', 'dry', 'files', 'meta', 'note', 'bare']]);
+
+        self::assertSame(
+            '{"goal":"add a blog","phase":"work","limit":1,"dry":false,"files":[],"meta":{},"note":"<note>","bare":"<bare>"}',
+            json_encode($tool->exampleArguments()),
+            'only what is required, each from its example, its first allowed value, its default or its type',
+        );
+    }
+
+    /** Review, mcp#15: an example whose keys all read as numbers decodes as a list, which the server refuses; none is shown. */
+    #[Test]
+    public function an_example_the_server_would_refuse_is_left_out(): void
+    {
+        $server = $this->server([new class implements McpToolProviderInterface {
+            public function tools(): array
+            {
+                return [new McpTool('numbered', 'Needs an input named 0.', ['type' => 'object', 'properties' => ['0' => ['type' => 'string'], 'word' => ['type' => 'string']], 'required' => ['0']])];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                return McpToolResult::json([]);
+            }
+        }]);
+
+        self::assertSame(
+            ['code' => -32602, 'message' => '"numbered" needs 0.'],
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
+        );
+    }
+
+    /** Review, mcp#15: an example JSON cannot hold leaves the hint out; one with broken UTF-8 has it replaced. */
+    #[Test]
+    public function an_example_json_cannot_hold_leaves_only_the_names(): void
+    {
+        $server = $this->server([new class implements McpToolProviderInterface {
+            public function tools(): array
+            {
+                return [
+                    new McpTool('ratio', 'Needs a ratio.', ['type' => 'object', 'properties' => ['ratio' => ['type' => 'number', 'default' => \INF]], 'required' => ['ratio']]),
+                    new McpTool('label', 'Needs a label.', ['type' => 'object', 'properties' => ['label' => ['type' => 'string', 'examples' => ["caf\xE9"]]], 'required' => ['label']]),
+                ];
+            }
+
+            public function call(string $name, array $arguments): McpToolResult
+            {
+                return McpToolResult::json([]);
+            }
+        }]);
+
+        self::assertSame(['code' => -32602, 'message' => '"ratio" needs ratio.'], $server->handle($this->request('tools/call', ['name' => 'ratio', 'arguments' => ['x' => 1]]))['error'] ?? null);
+        self::assertSame(['code' => -32602, 'message' => "\"label\" needs label. Call it with arguments like {\"label\":\"caf\u{FFFD}\"}."], $server->handle($this->request('tools/call', ['name' => 'label', 'arguments' => ['x' => 1]]))['error'] ?? null);
+    }
+
+    /** Review, mcp#15: the example, sent back as a transport decodes it, is a call the server takes. */
+    #[Test]
+    public function the_example_sent_back_is_taken(): void
+    {
+        $server = $this->server([new ProbeTools()]);
+        $message = (string) $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']['message'];
+        self::assertSame(1, preg_match('/like (\{.*\})\.$/', $message, $m), $message);
+
+        $retry = $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => json_decode($m[1], true)]));
+
+        self::assertArrayNotHasKey('error', $retry);
+        self::assertArrayHasKey('result', $retry);
+    }
+
     #[Test]
     public function an_unknown_tool_missing_arguments_or_a_list_of_arguments_is_an_invalid_params_error(): void
     {
         $server = $this->server([new ProbeTools()]);
 
         self::assertSame(['code' => -32602, 'message' => 'No tool "nope".'], $server->handle($this->request('tools/call', ['name' => 'nope']))['error']);
-        self::assertSame(['code' => -32602, 'message' => '"echo" needs word.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']);
+        self::assertSame(['code' => -32602, 'message' => '"echo" needs word. Call it with arguments like {"word":"<word>"}.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']);
         self::assertSame(['code' => -32602, 'message' => 'The arguments of "echo" are an object.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => ['hi']]))['error']);
     }
 
