@@ -6,6 +6,8 @@ namespace Semitexa\Mcp\Tests\Unit\Endpoint;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Core\Tool\AppAccessRule;
+use Semitexa\Core\Tool\AppCatalog;
 use Semitexa\Core\Tool\ToolRegistry;
 use Semitexa\Core\Tool\ToolTenantScope;
 use Semitexa\Mcp\Application\Service\Endpoint\CallerToolProvider;
@@ -52,6 +54,9 @@ final class CallerToolProviderTest extends TestCase
             ),
             instantiate: static fn (string $class): object => new $class(),
             requestTenantId: $tenant ?? 'default',
+            apps: new AppCatalog(classes: []),
+            rule: new AppAccessRule(),
+            siteId: $tenant ?? '',
         )]);
     }
 
