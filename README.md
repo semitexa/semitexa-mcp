@@ -1,6 +1,6 @@
 # Semitexa MCP
 
-The Model Context Protocol server of Semitexa: the protocol (versions `2025-06-18`, `2025-03-26` and `2024-11-05`), a stdio transport, and the contracts packages implement to offer tools, resources and prompts.
+The Model Context Protocol server of Semitexa: the protocol (versions `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`), a stdio transport, and the contracts packages implement to offer tools, resources and prompts.
 
 ## Install
 

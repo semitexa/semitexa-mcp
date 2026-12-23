@@ -17,13 +17,15 @@ use Semitexa\Mcp\Domain\Model\McpToolResult;
  * tools, resources and prompts.
  *
  * A tool's failure is a result the agent reads (isError), not a protocol
- * error: an agent that gets a protocol error does not see why. Protocol
- * errors are for what is wrong with the message itself.
+ * error: an agent that gets a protocol error does not see why. So are
+ * arguments a tool cannot take, which the agent can correct (2025-11-25).
+ * Protocol errors are for what is wrong with the message itself, a tool
+ * nobody has included.
  */
 final class McpServer
 {
     /** Newest first: the one answered when a client asks for one this server does not speak. */
-    public const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
+    public const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
     public const PARSE_ERROR = -32700;
     public const INVALID_REQUEST = -32600;
@@ -185,7 +187,7 @@ final class McpServer
             $arguments = $arguments->getArrayCopy();
         }
         if (!is_array($arguments) || (!$object && $arguments !== [] && array_is_list($arguments))) {
-            return self::error($id, self::INVALID_PARAMS, sprintf('The arguments of "%s" are an object.', $name));
+            return self::result($id, McpToolResult::error(sprintf('The arguments of "%s" are an object.', $name))->toArray());
         }
         /** @var array<string, mixed> $arguments */
         $missing = array_values(array_filter($entry['tool']->requiredInputs(), static fn (string $k): bool => !array_key_exists($k, $arguments)));
@@ -199,7 +201,7 @@ final class McpServer
                 $message .= ' Call it with arguments like ' . $json . '.';
             }
 
-            return self::error($id, self::INVALID_PARAMS, $message);
+            return self::result($id, McpToolResult::error($message)->toArray());
         }
 
         try {

@@ -26,6 +26,7 @@ use Semitexa\Core\Tool\ToolRegistry;
 use Semitexa\Core\Tool\ToolTenantScope;
 use Semitexa\Mcp\Application\Payload\Request\McpEndpointPayload;
 use Semitexa\Mcp\Application\Service\Endpoint\CallerToolProvider;
+use Semitexa\Mcp\Application\Service\Endpoint\RequestOrigin;
 use Semitexa\Mcp\Application\Service\McpServer;
 use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
 
@@ -76,12 +77,23 @@ final class McpEndpointHandler implements TypedHandlerInterface
             return self::plain($resource, HttpStatus::NotFound->value, 'Not Found');
         }
 
+        $request = CurrentRequestStore::get();
+        $origin = $request?->getHeader('Origin') ?? '';
+        if ($origin !== '' && !RequestOrigin::isAllowed(
+            $origin,
+            $request?->getHeader('Host') ?? '',
+            (string) Environment::getEnvValue('APP_URL', ''),
+            (string) Environment::getEnvValue('CORS_ALLOW_ORIGIN', ''),
+        )) {
+            return self::plain($resource, HttpStatus::Forbidden->value, 'A page on another site may not call this endpoint. A browser client of yours goes in CORS_ALLOW_ORIGIN.');
+        }
+
         $caller = $this->callers->resolve(AuthContextStore::getResult());
         if ($caller === null) {
             return self::plain($resource, HttpStatus::Forbidden->value, 'This endpoint needs a machine credential with the mcp scope.');
         }
 
-        $body = CurrentRequestStore::get()?->getContent() ?? '';
+        $body = $request?->getContent() ?? '';
         if (strlen($body) > self::MAX_BODY_BYTES) {
             return self::plain($resource, 413, 'One JSON-RPC message is at most 1 MiB.');
         }
@@ -90,6 +102,11 @@ final class McpEndpointHandler implements TypedHandlerInterface
             $text = $message === McpServer::PARSE_ERROR ? 'The body is not JSON.' : 'The body is one JSON-RPC message object.';
 
             return self::json($resource, McpServer::error(null, $message, $text));
+        }
+        // Not of initialize: there the version is still being agreed on.
+        $version = $request?->getHeader('MCP-Protocol-Version') ?? '';
+        if ($version !== '' && ($message['method'] ?? null) !== 'initialize' && !in_array($version, McpServer::PROTOCOL_VERSIONS, true)) {
+            return self::plain($resource, HttpStatus::BadRequest->value, 'This server speaks MCP ' . implode(', ', McpServer::PROTOCOL_VERSIONS) . '.');
         }
         if (self::isResponse($message)) {
             // The client answering a request of ours: accepted, nothing to say.
