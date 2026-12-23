@@ -14,8 +14,10 @@ namespace Semitexa\Mcp\Application\Service\Endpoint;
  *  - on APP_URL's origin;
  *  - on the very host it calls, over https, or on a name that never leaves the
  *    machine. Over plain http any other name may have been pointed here by
- *    whoever owns it, and Host then says that name too; https it cannot have,
- *    for want of a certificate.
+ *    whoever owns it, and Host then says that name too. A script on an https
+ *    page reaches https only, and there such a name has no certificate; a form
+ *    may still post to http, but carries no Authorization, without which
+ *    nothing here is answered.
  *
  * The scheme is the one in Origin, which the browser writes and a page cannot.
  * How the request itself arrived says nothing: behind a proxy it is plain http.
