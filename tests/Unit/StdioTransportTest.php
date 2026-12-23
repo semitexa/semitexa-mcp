@@ -60,8 +60,8 @@ final class StdioTransportTest extends TestCase
         ]) . "\n");
 
         self::assertSame(['content' => [['type' => 'text', 'text' => '{"0":"x"}']], 'isError' => false], $out[0]['result'] ?? null);
-        self::assertSame(['code' => -32602, 'message' => 'The arguments of "numbered" are an object.'], $out[1]['error'] ?? null);
-        self::assertSame(['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'], $out[2]['error'] ?? null);
+        self::assertSame(['content' => [['type' => 'text', 'text' => 'The arguments of "numbered" are an object.']], 'isError' => true], $out[1]['result'] ?? null);
+        self::assertSame(['content' => [['type' => 'text', 'text' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.']], 'isError' => true], $out[2]['result'] ?? null);
     }
 
     /** @return list<array<string, mixed>> every response line, decoded */

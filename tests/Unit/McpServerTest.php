@@ -32,7 +32,7 @@ final class McpServerTest extends TestCase
         $unknown = $this->server([new ProbeTools()])->handle($this->request('initialize', ['protocolVersion' => '1999-01-01']));
 
         self::assertSame('2025-03-26', $asked['result']['protocolVersion']);
-        self::assertSame('2025-06-18', $unknown['result']['protocolVersion']);
+        self::assertSame('2025-11-25', $unknown['result']['protocolVersion']);
         self::assertSame(['name' => 'semitexa', 'version' => '1'], $asked['result']['serverInfo']);
         self::assertSame('Check before you report.', $asked['result']['instructions']);
     }
@@ -124,8 +124,8 @@ final class McpServerTest extends TestCase
         }]);
 
         self::assertSame(
-            ['code' => -32602, 'message' => '"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'],
-            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['error'],
+            self::told('"numbered" needs 0. Call it with arguments like {"0":"<0>"}.'),
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['word' => 'x']]))['result'] ?? null,
         );
     }
 
@@ -157,8 +157,8 @@ final class McpServerTest extends TestCase
         self::assertSame(true, $response['result']['structuredContent']['ok'] ?? $response, 'the example, sent back as the object it decodes to');
         self::assertSame([[0 => '<0>']], $seen->getArrayCopy());
         self::assertSame(
-            ['code' => -32602, 'message' => 'The arguments of "numbered" are an object.'],
-            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['<0>']]))['error'],
+            self::told('The arguments of "numbered" are an object.'),
+            $server->handle($this->request('tools/call', ['name' => 'numbered', 'arguments' => ['<0>']]))['result'] ?? null,
             'a plain list is still a JSON array',
         );
         self::assertStringContainsString(
@@ -186,8 +186,8 @@ final class McpServerTest extends TestCase
             }
         }]);
 
-        self::assertSame(['code' => -32602, 'message' => '"ratio" needs ratio.'], $server->handle($this->request('tools/call', ['name' => 'ratio', 'arguments' => ['x' => 1]]))['error'] ?? null);
-        self::assertSame(['code' => -32602, 'message' => "\"label\" needs label. Call it with arguments like {\"label\":\"caf\u{FFFD}\"}."], $server->handle($this->request('tools/call', ['name' => 'label', 'arguments' => ['x' => 1]]))['error'] ?? null);
+        self::assertSame(self::told('"ratio" needs ratio.'), $server->handle($this->request('tools/call', ['name' => 'ratio', 'arguments' => ['x' => 1]]))['result'] ?? null);
+        self::assertSame(self::told("\"label\" needs label. Call it with arguments like {\"label\":\"caf\u{FFFD}\"}."), $server->handle($this->request('tools/call', ['name' => 'label', 'arguments' => ['x' => 1]]))['result'] ?? null);
     }
 
     /** Review, mcp#15: the example, sent back as a transport decodes it, is a call the server takes. */
@@ -195,23 +195,24 @@ final class McpServerTest extends TestCase
     public function the_example_sent_back_is_taken(): void
     {
         $server = $this->server([new ProbeTools()]);
-        $message = (string) $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']['message'];
+        $message = (string) $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['result']['content'][0]['text'];
         self::assertSame(1, preg_match('/like (\{.*\})\.$/', $message, $m), $message);
 
         $retry = $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => json_decode($m[1], true)]));
 
         self::assertArrayNotHasKey('error', $retry);
         self::assertArrayHasKey('result', $retry);
+        self::assertFalse($retry['result']['isError'] ?? null);
     }
 
     #[Test]
-    public function an_unknown_tool_missing_arguments_or_a_list_of_arguments_is_an_invalid_params_error(): void
+    public function an_unknown_tool_is_a_protocol_error_and_arguments_it_cannot_take_are_told_to_the_agent(): void
     {
         $server = $this->server([new ProbeTools()]);
 
         self::assertSame(['code' => -32602, 'message' => 'No tool "nope".'], $server->handle($this->request('tools/call', ['name' => 'nope']))['error']);
-        self::assertSame(['code' => -32602, 'message' => '"echo" needs word. Call it with arguments like {"word":"<word>"}.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['error']);
-        self::assertSame(['code' => -32602, 'message' => 'The arguments of "echo" are an object.'], $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => ['hi']]))['error']);
+        self::assertSame(self::told('"echo" needs word. Call it with arguments like {"word":"<word>"}.'), $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => []]))['result'] ?? null);
+        self::assertSame(self::told('The arguments of "echo" are an object.'), $server->handle($this->request('tools/call', ['name' => 'echo', 'arguments' => ['hi']]))['result'] ?? null);
     }
 
     #[Test]
@@ -269,6 +270,12 @@ final class McpServerTest extends TestCase
     private function request(string $method, array $params = []): array
     {
         return ['jsonrpc' => '2.0', 'id' => 7, 'method' => $method, 'params' => $params];
+    }
+
+    /** @return array<string, mixed> a failed call as the agent reads it */
+    private static function told(string $text): array
+    {
+        return ['content' => [['type' => 'text', 'text' => $text]], 'isError' => true];
     }
 }
 
