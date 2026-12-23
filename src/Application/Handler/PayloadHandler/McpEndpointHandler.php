@@ -85,7 +85,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
             (string) Environment::getEnvValue('APP_URL', ''),
             (string) Environment::getEnvValue('CORS_ALLOW_ORIGIN', ''),
         )) {
-            return self::plain($resource, HttpStatus::Forbidden->value, 'A page on another site may not call this endpoint. Name a browser client of yours in CORS_ALLOW_ORIGIN, and MCP-Protocol-Version in CORS_ALLOW_HEADERS.');
+            return self::plain($resource, HttpStatus::Forbidden->value, 'A page on another site may not call this endpoint. Name a browser client of yours in CORS_ALLOW_ORIGIN, and add MCP-Protocol-Version to CORS_ALLOW_HEADERS beside Content-Type and Authorization.');
         }
 
         $caller = $this->callers->resolve(AuthContextStore::getResult());
