@@ -18,6 +18,8 @@ namespace Semitexa\Mcp\Application\Service\Endpoint;
  *    for want of a certificate.
  *
  * The scheme is the one in Origin, which the browser writes and a page cannot.
+ * How the request itself arrived says nothing: behind a proxy it is plain http.
+ * A `.test` name is no exception, a private DNS may send it to another machine.
  */
 final class RequestOrigin
 {
@@ -57,7 +59,6 @@ final class RequestOrigin
     private static function staysOnTheMachine(string $host): bool
     {
         return in_array($host, ['localhost', '127.0.0.1', '[::1]'], true)
-            || str_ends_with($host, '.localhost')
-            || str_ends_with($host, '.test');
+            || str_ends_with($host, '.localhost');
     }
 }

@@ -26,8 +26,11 @@ final class McpEndpointRequestTest extends TestCase
     /** @var array<string, string|false> */
     private array $before = [];
 
+    private ?Request $requestBefore = null;
+
     protected function setUp(): void
     {
+        $this->requestBefore = CurrentRequestStore::get();
         foreach (self::SETTINGS as $name => $value) {
             $this->before[$name] = getenv($name);
             putenv($name . '=' . $value);
@@ -37,6 +40,9 @@ final class McpEndpointRequestTest extends TestCase
     protected function tearDown(): void
     {
         CurrentRequestStore::clear();
+        if ($this->requestBefore !== null) {
+            CurrentRequestStore::set($this->requestBefore);
+        }
         foreach ($this->before as $name => $value) {
             putenv($value === false ? $name : $name . '=' . $value);
         }

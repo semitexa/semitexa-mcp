@@ -19,10 +19,12 @@ final class RequestOriginTest extends TestCase
         yield 'the app with its port said' => [true, 'https://Site.example:443', 'internal', $app, '*'];
         yield 'the host it calls, over https' => [true, 'https://museum.example', 'museum.example', $app, '*'];
         yield 'the host and port it calls' => [true, 'https://museum.example:8443', 'museum.example:8443', '', ''];
-        yield 'a developer\'s own machine' => [true, 'http://demo.semitexa.test', 'demo.semitexa.test', '', '*'];
+        yield 'a developer\'s own machine' => [true, 'http://demo.localhost:9507', 'demo.localhost:9507', '', '*'];
+        yield 'a developer\'s domain named in the settings' => [true, 'http://demo.semitexa.test', 'demo.semitexa.test', 'http://demo.semitexa.test', '*'];
         yield 'a client named in the settings' => [true, 'http://localhost:6274', 'site.example', $app, 'https://a.example, http://localhost:6274'];
 
         yield 'a name pointed at this machine' => [false, 'http://evil.example:9507', 'evil.example:9507', $app, '*'];
+        yield 'a developer\'s domain nobody named' => [false, 'http://demo.semitexa.test', 'demo.semitexa.test', '', '*'];
         yield 'another site' => [false, 'https://evil.example', 'site.example', $app, '*'];
         yield 'the app over plain http' => [false, 'http://site.example', 'site.example', $app, '*'];
         yield 'another port of the machine' => [false, 'http://localhost:3000', 'localhost:9507', '', '*'];
