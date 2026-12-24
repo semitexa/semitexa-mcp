@@ -15,6 +15,7 @@ use Semitexa\Core\Environment;
 use Semitexa\Core\Http\HttpStatus;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Tenant\TenancyBootstrapperInterface;
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -117,7 +118,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
         $tenantContext = $this->tenantContextStore->tryGet();
         $tenantId = TenantContextAccess::tenantIdOrDefault($tenantContext);
         // Said on connecting only; any other message does not ask for it.
-        $introduction = ($message['method'] ?? null) === 'initialize' && isset($this->introduction) ? $this->introduction->introduce($tenantId) : null;
+        $introduction = ($message['method'] ?? null) === 'initialize' ? $this->introduce($tenantId) : null;
         $introduction ??= new McpIntroduction('semitexa');
         $server = new McpServer([new CallerToolProvider(
             caller: $caller,
@@ -148,6 +149,21 @@ final class McpEndpointHandler implements TypedHandlerInterface
         }
 
         return self::json($resource, $answer);
+    }
+
+    /** What the project says of this site's server. Its failure is logged and keeps no agent out: the tools work without a name. */
+    private function introduce(string $tenantId): ?McpIntroduction
+    {
+        if (!isset($this->introduction)) {
+            return null;
+        }
+        try {
+            return $this->introduction->introduce($tenantId);
+        } catch (\Throwable $e) {
+            StaticLoggerBridge::error('mcp', sprintf('%s failed on POST /mcp: %s', $this->introduction::class, $e->getMessage()), ['tenant' => $tenantId, 'exception' => $e::class]);
+
+            return null;
+        }
     }
 
     /**

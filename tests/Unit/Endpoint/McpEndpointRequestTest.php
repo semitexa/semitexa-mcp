@@ -10,6 +10,8 @@ use Psr\Container\ContainerInterface;
 use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextInterface;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -100,6 +102,35 @@ final class McpEndpointRequestTest extends TestCase
 
         $unnamed = $this->post('initialize', [])->getContent();
         self::assertStringContainsString('"serverInfo":{"name":"semitexa","version":"1"}}', $unnamed);
+        $elsewhere = new class implements McpIntroductionInterface {
+            public function introduce(string $tenantId): ?McpIntroduction
+            {
+                return null;
+            }
+        };
+        self::assertSame($unnamed, $this->post('initialize', [], $elsewhere)->getContent(), 'nothing to say of this site');
+    }
+
+    /** The tools work without a name, so a mistake in the project's words must not keep every agent out. */
+    #[Test]
+    public function an_introduction_that_fails_is_logged_and_the_server_keeps_its_plain_name(): void
+    {
+        $log = $this->createMock(LoggerInterface::class);
+        $log->expects(self::once())->method('error')->with(self::stringContains('no such product'));
+        StaticLoggerBridge::set($log);
+        try {
+            $answer = $this->post('initialize', [], new class implements McpIntroductionInterface {
+                public function introduce(string $tenantId): never
+                {
+                    throw new \RuntimeException('no such product');
+                }
+            });
+        } finally {
+            StaticLoggerBridge::reset();
+        }
+
+        self::assertSame(200, $answer->getStatusCode());
+        self::assertSame($this->post('initialize', [])->getContent(), $answer->getContent());
     }
 
     /** @param array<string, string> $headers */
