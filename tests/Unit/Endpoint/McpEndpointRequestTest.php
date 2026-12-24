@@ -10,13 +10,17 @@ use Psr\Container\ContainerInterface;
 use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
+use Semitexa\Core\Log\LoggerInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextInterface;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
 use Semitexa\Mcp\Application\Handler\PayloadHandler\McpEndpointHandler;
 use Semitexa\Mcp\Application\Payload\Request\McpEndpointPayload;
 use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
+use Semitexa\Mcp\Domain\Contract\McpIntroductionInterface;
 use Semitexa\Mcp\Domain\Model\McpCaller;
+use Semitexa\Mcp\Domain\Model\McpIntroduction;
 
 /** What POST /mcp says to the headers of Streamable HTTP: Origin and MCP-Protocol-Version. */
 final class McpEndpointRequestTest extends TestCase
@@ -70,13 +74,75 @@ final class McpEndpointRequestTest extends TestCase
         self::assertStringContainsString('"protocolVersion":"2025-11-25"', $agreed->getContent());
     }
 
+    /** One app may answer for several sites, and the door is only where the setting puts it. */
+    #[Test]
+    public function the_endpoint_is_on_every_site_on_none_or_on_those_named(): void
+    {
+        $sites = ['cloud', 'museum', 'default'];
+        foreach ([
+            'on' => [true, true, true], 'off' => [false, false, false], '' => [false, false, false],
+            'cloud' => [true, false, false], ' Cloud , default' => [true, false, true], 'on,cloud' => [true, false, false],
+        ] as $setting => $served) {
+            putenv('MCP_ENDPOINT=' . $setting);
+            self::assertSame($served, array_map(McpEndpointPayload::isServedOn(...), $sites), "'{$setting}'");
+        }
+    }
+
+    #[Test]
+    public function the_project_names_its_server_and_tells_the_agent_how_to_work(): void
+    {
+        $cloud = new class implements McpIntroductionInterface {
+            public function introduce(string $tenantId): ?McpIntroduction
+            {
+                return $tenantId === 'default' ? new McpIntroduction('Example Cloud', 'Create, write, verify, deploy.', '3') : null;
+            }
+        };
+        $said = $this->post('initialize', [], $cloud)->getContent();
+        self::assertStringContainsString('"serverInfo":{"name":"Example Cloud","version":"3"},"instructions":"Create, write, verify, deploy."', $said);
+
+        $unnamed = $this->post('initialize', [])->getContent();
+        self::assertStringContainsString('"serverInfo":{"name":"semitexa","version":"1"}}', $unnamed);
+        $elsewhere = new class implements McpIntroductionInterface {
+            public function introduce(string $tenantId): ?McpIntroduction
+            {
+                return null;
+            }
+        };
+        self::assertSame($unnamed, $this->post('initialize', [], $elsewhere)->getContent(), 'nothing to say of this site');
+    }
+
+    /** The tools work without a name, so a mistake in the project's words must not keep every agent out. */
+    #[Test]
+    public function an_introduction_that_fails_is_logged_and_the_server_keeps_its_plain_name(): void
+    {
+        $log = $this->createMock(LoggerInterface::class);
+        $log->expects(self::once())->method('error')->with(self::stringContains('no such product'));
+        StaticLoggerBridge::set($log);
+        try {
+            $answer = $this->post('initialize', [], new class implements McpIntroductionInterface {
+                public function introduce(string $tenantId): never
+                {
+                    throw new \RuntimeException('no such product');
+                }
+            });
+        } finally {
+            StaticLoggerBridge::reset();
+        }
+
+        self::assertSame(200, $answer->getStatusCode());
+        self::assertSame($this->post('initialize', [])->getContent(), $answer->getContent());
+    }
+
     /** @param array<string, string> $headers */
-    private function post(string $method, array $headers): ResourceResponse
+    private function post(string $method, array $headers, ?McpIntroductionInterface $introduction = null): ResourceResponse
     {
         $body = (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method]);
         CurrentRequestStore::set(new Request('POST', '/mcp', ['Host' => 'site.example', ...$headers], [], [], [], [], $body));
 
         $handler = new McpEndpointHandler();
+        if ($introduction !== null) {
+            (new \ReflectionProperty($handler, 'introduction'))->setValue($handler, $introduction);
+        }
         foreach ([
             'callers' => new class implements McpCallerResolverInterface {
                 public function resolve(?AuthResult $auth): McpCaller
