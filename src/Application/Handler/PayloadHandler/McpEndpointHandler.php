@@ -29,6 +29,8 @@ use Semitexa\Mcp\Application\Service\Endpoint\CallerToolProvider;
 use Semitexa\Mcp\Application\Service\Endpoint\RequestOrigin;
 use Semitexa\Mcp\Application\Service\McpServer;
 use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
+use Semitexa\Mcp\Domain\Contract\McpIntroductionInterface;
+use Semitexa\Mcp\Domain\Model\McpIntroduction;
 
 /**
  * POST /mcp: one JSON-RPC message in, its answer out.
@@ -39,8 +41,6 @@ use Semitexa\Mcp\Domain\Contract\McpCallerResolverInterface;
 #[AsPayloadHandler(payload: McpEndpointPayload::class, resource: ResourceResponse::class)]
 final class McpEndpointHandler implements TypedHandlerInterface
 {
-    public const ENABLE = 'MCP_ENDPOINT';
-
     /** One JSON-RPC message is small; a body past this is refused before it is decoded. */
     public const MAX_BODY_BYTES = 1048576;
 
@@ -65,6 +65,10 @@ final class McpEndpointHandler implements TypedHandlerInterface
     #[InjectAsReadonly(optional: true)]
     protected AppAccessInterface $appAccess;
 
+    /** Bound by the project; unbound, the server has the framework's name. */
+    #[InjectAsReadonly(optional: true)]
+    protected McpIntroductionInterface $introduction;
+
     #[InjectAsReadonly]
     protected McpCallerResolverInterface $callers;
 
@@ -73,10 +77,6 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
     public function handle(McpEndpointPayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        if (!self::enabled()) {
-            return self::plain($resource, HttpStatus::NotFound->value, 'Not Found');
-        }
-
         $request = CurrentRequestStore::get();
         $origin = $request?->getHeader('Origin') ?? '';
         if ($origin !== '' && !RequestOrigin::isAllowed(
@@ -115,6 +115,10 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
         $container = $this->container;
         $tenantContext = $this->tenantContextStore->tryGet();
+        $tenantId = TenantContextAccess::tenantIdOrDefault($tenantContext);
+        // Said on connecting only; any other message does not ask for it.
+        $introduction = ($message['method'] ?? null) === 'initialize' && isset($this->introduction) ? $this->introduction->introduce($tenantId) : null;
+        $introduction ??= new McpIntroduction('semitexa');
         $server = new McpServer([new CallerToolProvider(
             caller: $caller,
             surfaceTools: self::$surfaceTools ??= (new ToolRegistry())->forSurface(CallerToolProvider::SURFACE, includeOperatorOnly: true),
@@ -129,13 +133,13 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
                 return new $class();
             },
-            requestTenantId: TenantContextAccess::tenantIdOrDefault($tenantContext),
+            requestTenantId: $tenantId,
             apps: self::$apps ??= new AppCatalog(),
             // Built per request around the install's store (none: every app is as before);
             // the store keeps its answers for the request only, so a revoke is seen on the next.
             rule: new AppAccessRule(isset($this->appAccess) ? $this->appAccess : null),
             siteId: CallerToolProvider::siteOf($tenantContext, isset($this->tenancy) && $this->tenancy->isEnabled()),
-        )]);
+        )], $introduction->name, $introduction->version, $introduction->instructions);
 
         $answer = $server->handle($message);
         if ($answer === null) {
@@ -204,11 +208,6 @@ final class McpEndpointHandler implements TypedHandlerInterface
             && is_array($error)
             && is_int($error['code'] ?? null)
             && is_string($error['message'] ?? null);
-    }
-
-    public static function enabled(): bool
-    {
-        return in_array(strtolower((string) Environment::getEnvValue(self::ENABLE, 'off')), ['1', 'on', 'true', 'yes'], true);
     }
 
     /** @param array<string, mixed> $answer */
