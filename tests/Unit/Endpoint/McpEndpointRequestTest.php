@@ -201,6 +201,8 @@ final class McpEndpointRequestTest extends TestCase
         } catch (AccessDeniedException $refused) {
             return $refused->getMessage();
         }
+        [$userBefore, $resultBefore] = [AuthContextStore::getUser(), AuthContextStore::getResult()];
+        AuthContextStore::clear();
         if ($auth !== null) {
             AuthContextStore::setResult($auth);
         }
@@ -208,6 +210,12 @@ final class McpEndpointRequestTest extends TestCase
             $answer = $this->post('ping', [], null, $callers);
         } finally {
             AuthContextStore::clear();
+            if ($userBefore !== null) {
+                AuthContextStore::setUser($userBefore);
+            }
+            if ($resultBefore !== null) {
+                AuthContextStore::setResult($resultBefore);
+            }
         }
 
         return $answer->getStatusCode() . ' ' . $answer->getContent();
