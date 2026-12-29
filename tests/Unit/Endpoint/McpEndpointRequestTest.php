@@ -7,11 +7,19 @@ namespace Semitexa\Mcp\Tests\Unit\Endpoint;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
+use Semitexa\Api\Auth\MachinePrincipal;
+use Semitexa\Api\Domain\Model\MachineCredential;
+use Semitexa\Api\Pipeline\RequiresScopeListener;
+use Semitexa\Auth\Context\AuthContextStore;
+use Semitexa\Core\Auth\AuthenticatableInterface;
 use Semitexa\Core\Auth\AuthResult;
+use Semitexa\Core\Discovery\DiscoveredRoute;
+use Semitexa\Core\Exception\AccessDeniedException;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Lifecycle\CurrentRequestStore;
 use Semitexa\Core\Log\LoggerInterface;
 use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Core\Pipeline\RequestPipelineContext;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextInterface;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -133,8 +141,88 @@ final class McpEndpointRequestTest extends TestCase
         self::assertSame($this->post('initialize', [])->getContent(), $answer->getContent());
     }
 
+    /** A project's resolver chooses among the credentials the scope lets in, and is asked of nobody else. */
+    #[Test]
+    public function a_projects_own_resolver_lets_in_fewer_credentials_and_nobody_the_scope_keeps_out(): void
+    {
+        $callers = new class implements McpCallerResolverInterface {
+            /** @var list<string> */
+            public array $asked = [];
+
+            public function resolve(?AuthResult $auth): ?McpCaller
+            {
+                $id = $auth?->user?->getId() ?? '';
+                $this->asked[] = $id;
+
+                return $id === 'banned' ? null : new McpCaller($id, 'site');
+            }
+        };
+        $credential = static fn (string $id, string ...$scopes): AuthResult => AuthResult::successAsService(new MachinePrincipal(
+            new MachineCredential(id: $id, clientName: 'agent', secretHash: 'x', scopes: array_values($scopes), tenantId: 'site'),
+        ));
+        $member = new class implements AuthenticatableInterface {
+            public function getId(): string
+            {
+                return 'member';
+            }
+
+            public function getAuthIdentifierName(): string
+            {
+                return 'id';
+            }
+
+            public function getAuthIdentifier(): string
+            {
+                return 'member';
+            }
+        };
+
+        self::assertSame('This route needs a machine credential.', $this->ask($callers, AuthResult::successAsUser($member)));
+        self::assertSame('This route needs a machine credential.', $this->ask($callers, null));
+        self::assertSame('This credential lacks the scope mcp.', $this->ask($callers, $credential('orders', 'orders:read')));
+        self::assertSame([], $callers->asked, 'the scope refused them first');
+
+        self::assertSame('403 This credential may not use this endpoint.', $this->ask($callers, $credential('banned', 'mcp')));
+        self::assertStringStartsWith('200 {"jsonrpc":"2.0","id":1,"result":', $this->ask($callers, $credential('agent', 'mcp')));
+        self::assertSame(['banned', 'agent'], $callers->asked);
+    }
+
+    /** What the caller reads: the scope check's refusal, as the pipeline runs it, or the endpoint's answer. */
+    private function ask(McpCallerResolverInterface $callers, ?AuthResult $auth): string
+    {
+        $context = new RequestPipelineContext(
+            new McpEndpointPayload(),
+            DiscoveredRoute::fromArray(['path' => '/mcp', 'methods' => ['POST'], 'class' => McpEndpointPayload::class]),
+            new Request('POST', '/mcp', [], [], [], [], []),
+        );
+        $context->authResult = $auth;
+        try {
+            (new RequiresScopeListener())->handle($context);
+        } catch (AccessDeniedException $refused) {
+            return $refused->getMessage();
+        }
+        [$userBefore, $resultBefore] = [AuthContextStore::getUser(), AuthContextStore::getResult()];
+        AuthContextStore::clear();
+        if ($auth !== null) {
+            AuthContextStore::setResult($auth);
+        }
+        try {
+            $answer = $this->post('ping', [], null, $callers);
+        } finally {
+            AuthContextStore::clear();
+            if ($userBefore !== null) {
+                AuthContextStore::setUser($userBefore);
+            }
+            if ($resultBefore !== null) {
+                AuthContextStore::setResult($resultBefore);
+            }
+        }
+
+        return $answer->getStatusCode() . ' ' . $answer->getContent();
+    }
+
     /** @param array<string, string> $headers */
-    private function post(string $method, array $headers, ?McpIntroductionInterface $introduction = null): ResourceResponse
+    private function post(string $method, array $headers, ?McpIntroductionInterface $introduction = null, ?McpCallerResolverInterface $callers = null): ResourceResponse
     {
         $body = (string) json_encode(['jsonrpc' => '2.0', 'id' => 1, 'method' => $method]);
         CurrentRequestStore::set(new Request('POST', '/mcp', ['Host' => 'site.example', ...$headers], [], [], [], [], $body));
@@ -144,7 +232,7 @@ final class McpEndpointRequestTest extends TestCase
             (new \ReflectionProperty($handler, 'introduction'))->setValue($handler, $introduction);
         }
         foreach ([
-            'callers' => new class implements McpCallerResolverInterface {
+            'callers' => $callers ?? new class implements McpCallerResolverInterface {
                 public function resolve(?AuthResult $auth): McpCaller
                 {
                     return new McpCaller('credential', 'site');
