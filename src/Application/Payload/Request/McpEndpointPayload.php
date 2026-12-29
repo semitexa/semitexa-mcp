@@ -21,11 +21,11 @@ use Semitexa\Core\RateLimit\RateLimitKey;
  * by tenant id (`cloud,museum`; the root site is `default`). Elsewhere it answers 404, before anybody
  * is asked who they are. A service route:
  * only a service-domain authentication (a semitexa/api machine credential)
- * reaches the handler, and the handler asks McpCallerResolverInterface again,
- * which wants the `mcp` scope.
+ * reaches the handler, and the handler asks McpCallerResolverInterface who it is.
  *
  * #[RequiresScope('mcp')]: a personal access token reaches only routes that name its scope
- * (semitexa/api), and this one does.
+ * (semitexa/api), and this one does. It is checked before the resolver is asked, so a project's
+ * own resolver can only let in fewer.
  *
  * CSRF-exempt: the caller is an agent with a bearer token and no session; a
  * browser cannot send that Authorization header across sites.

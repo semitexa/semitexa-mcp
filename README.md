@@ -20,7 +20,7 @@ Until 2026.12 it was part of this package.
 
 ## Role in Semitexa
 
-Depends on `semitexa/core` only. The tools, resources and prompts come from providers in the installed packages, so a package adds its own without this one knowing it.
+Depends on `semitexa/core`, and on `semitexa/api`, `semitexa/auth` and `semitexa/authorization` for `POST /mcp`. The tools, resources and prompts come from providers in the installed packages, so a package adds its own without this one knowing it.
 
 ## Key Features
 
@@ -29,6 +29,7 @@ Depends on `semitexa/core` only. The tools, resources and prompts come from prov
 - Read-only, destructive and idempotent hints on every tool, so a client can ask the user first
 - A tool's failure reaches the agent as a result it can read, not as a protocol error
 - A provider that cannot be built is left out and named on stderr; the others keep working
+- `POST /mcp` serves the app's own tools to a credential that holds the `mcp` scope, once `MCP_ENDPOINT` turns it on; a project's own `McpCallerResolverInterface` may let in fewer of those credentials, never anybody else
 - stdout carries protocol messages only, even when a tool prints
 
 ## Docs

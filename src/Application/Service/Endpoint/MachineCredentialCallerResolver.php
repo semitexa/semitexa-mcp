@@ -14,7 +14,8 @@ use Semitexa\Mcp\Domain\Model\McpCaller;
  * The default caller: a semitexa/api machine credential holding the `mcp` scope.
  *
  * Any other authentication (a user session, another service principal) is
- * refused: the endpoint stays closed rather than open to whatever authenticated.
+ * refused, though the endpoint's #[RequiresScope] has refused it already: without
+ * that attribute it would stay closed rather than open to whatever authenticated.
  *
  * The credential's tenant binding is already checked by api's
  * MachineAuthHandler (a credential bound to tenant a fails on tenant b's

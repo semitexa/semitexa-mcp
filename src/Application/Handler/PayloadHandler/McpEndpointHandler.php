@@ -91,7 +91,7 @@ final class McpEndpointHandler implements TypedHandlerInterface
 
         $caller = $this->callers->resolve(AuthContextStore::getResult());
         if ($caller === null) {
-            return self::plain($resource, HttpStatus::Forbidden->value, 'This endpoint needs a machine credential with the mcp scope.');
+            return self::plain($resource, HttpStatus::Forbidden->value, 'This credential may not use this endpoint.');
         }
 
         $body = $request?->getContent() ?? '';
